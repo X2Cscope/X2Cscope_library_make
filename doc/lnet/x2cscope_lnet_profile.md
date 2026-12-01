@@ -34,7 +34,7 @@ Every item in this profile is marked with one of:
 |---|---|---|
 | Frame format, checksum, fill bytes | §3 | Conformant (§3 below) |
 | Node identifier, frame size | §3.2, §4.1 | Clarification: node 1, maximum DATA size 255 |
-| Unsolicited frames with SYN `0x02` (online scope mode) | §3.1 ("reserved") | **Deviation** (legacy, non-functional) – to be replaced by the streaming extension |
+| Unsolicited frames with SYN `0x02` | §3.1 ("reserved") | Not sent. The online scope mode that used them was removed; stream frames (§9) will use this SYN |
 | Services 0x00–0x02, 0x07–0x0A, 0x11, 0x12 | §4 | Implemented, with clarifications (§5) |
 | Services 0x04, 0x0B, 0x0C | §4 | Not implemented |
 | Service 0x19 Reboot | §4.13 | Implemented through an optional application hook (since v3.2, §5.5) |
@@ -57,7 +57,7 @@ Every item in this profile is marked with one of:
 | Half duplex | Clarification | While a response is being sent, no bytes are received. The host must wait for the response (one outstanding request). | `LNet.c:88-157` |
 | Checksum error | Clarification | Answered with a response frame carrying Error ID `0x13`. | `LNet.c:244-247` |
 | Service ID > 0x1A | Clarification | Answered with `0x21`. | `LNet.c:239-242` |
-| Unsolicited `0x02` frames (OSM) | **Deviation** | In scope state 4 the device sends frames starting with `0x02` without request. These frames have no fill bytes and can interrupt a response. The mode cannot send in this library (`getTxFifoFree` stub returns 0) and no host uses it. Details: [`../online_scope_mode.md`](../online_scope_mode.md). To be removed; replaced by section 9. | `LNet.c:276-347` |
+| Unsolicited `0x02` frames (online scope mode) | Removed | The legacy online scope mode (scope states 4–6) could never send (`getTxFifoFree` stub returned 0) and no host used it. It was removed; Save Parameter with scope state 3–6 is now answered with `0x14`. Background: [`../online_scope_mode.md`](../online_scope_mode.md). Replaced by section 9. | – |
 
 ## 4 Services (v5 §4)
 
@@ -78,7 +78,7 @@ Every item in this profile is marked with one of:
 | 0x12 | Save Parameter | Implemented, clarified | §5.4, scope block §6 |
 | 0x16 | Stream Control | **Extension (draft)** | §9 |
 | 0x19 | Reboot | Implemented, clarified (since v3.2) | §5.5 |
-| 0x1A | (OSM control) | Not implemented | X2Cscope-internal ID, never registered. Reserved; to be removed with OSM. |
+| 0x1A | (OSM control) | Removed | X2Cscope-internal ID of the removed online scope mode, never registered. Do not reuse. |
 
 Registration: `addCoreServices()` (`Services.c:567`), `addBlockServices()` and `addExtendedBlockServices()` (`BlockServicesX2C.c:50-68`). All other IDs up to `MAX_SERVICE_ID` (0x1A) answer `0x21`.
 
@@ -212,9 +212,8 @@ Address sources (0) are what X2Cscope hosts use; types 1–3 belong to X2C model
 | 0 | Idle |
 | 1 | Wait for trigger (offline) |
 | 2 | Sampling (offline) |
-| 3 | *Reserved for streaming (extension, §9)* |
-| 4 | Online sampling (OSM) – **Deviation**, to be removed |
-| 5, 6 | Wait for trigger, positive/negative edge (OSM) – **Deviation**, to be removed |
+| 3 | Reserved |
+| 4, 5, 6 | Reserved (were the removed online scope mode) |
 | 7 | Trigger reached, sampling (offline) |
 | 8 | Wait for negative trigger delay (offline) |
 
@@ -250,7 +249,7 @@ Specified in [`../scope_streaming.md`](../scope_streaming.md):
 - **Service `0x16`** Stream Control.
 - **Stream frames with SYN `0x02`**, the value v5 §3.1 reserves "for future purposes". They follow all v5 frame rules (fill bytes, checksum) and are sent only after the host enabled streaming, on point-to-point links.
 - **Error `0x24`** Scope busy.
-- **Scope state `3`.** Scope version `3` (Load Parameter byte 28 = `0x83`) signals support.
+- **Scope version `3`** (Load Parameter byte 28 = `0x83`) signals support. Streaming is started and stopped only with service `0x16`; it uses no scope state.
 
 Service `0x16` and error `0x24` are unused in LNet v5 and v6, so the extension stays valid if X2Cscope moves to v6 framing.
 
@@ -266,7 +265,6 @@ Service `0x16` and error `0x24` are unused in LNet v5 and v6, so the extension s
 ## 10 Open points
 
 - **Processor ID of the Cortex libraries:** they report `0x8220` (generic PIC32) because they are built with `__GENERIC_MICROCHIP_PIC32__`. The library already defines `0x8310` (generic ARMv7) and `0x8320` (generic ARMv6). Changing it needs host support first (pyX2Cscope uses the processor ID for the address width).
-- **Removal of OSM** (§3, §6.3) with the streaming extension.
 
 ## Appendix A – Processor identifiers (Microchip targets of this library)
 

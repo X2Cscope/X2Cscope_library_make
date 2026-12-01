@@ -63,7 +63,6 @@
 #define SV_ID_SVLOADPARAM     ((uint8)0x11)
 #define SV_ID_SVSAVEPARAM     ((uint8)0x12)
 #define SV_ID_SVREBOOT        ((uint8)0x19)
-#define SV_ID_SVOSMCONTROL    ((uint8)0x1A)
 
 /* data type bitwidths */
 #define DATATYPE_8BIT  ((uint8)1)

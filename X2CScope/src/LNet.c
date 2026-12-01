@@ -45,19 +45,9 @@
 static void enableSend(tLNet* protocol);
 static void enableReceive(tLNet* protocol);
 static void communicate(tLNet* protocol);
-static void LNet_OnlineScope(tLNet* protocol);
 static void checkFill(tLNet* protocol, uint8 data, tLNetFrameState* stateVar, tLNetFrameState state);
 static uint8 receiveSize(tLNet* protocol, uint8 size);
 static void sendProtocolError(tLNet* protocol, uint8 serviceId, uint8 errorId);
-
-#if defined(__COMPILER_CODEWARRIOR_ECLIPSE__)
-#pragma push
-#pragma section sdata_type ".ptrTableStruct" ".ptrTableStruct"
-extern volatile tTableStruct *TableStruct;
-#pragma pop
-#else
-extern volatile tTableStruct* TableStruct;
-#endif
 
 /* TODO move both variables to LNet structure */
 static tLNetFrameState nextGlobalState;
@@ -135,7 +125,7 @@ static void communicate(tLNet* protocol)
 
 			case LNET_STATE_CRC:
 				protocol->ucFrameCheck &= 0xFF;
-				if ((protocol->ucFrameCheck == LNET_STD_SYN) || (protocol->ucFrameCheck == LNET_OSM_SYN))
+				if ((protocol->ucFrameCheck == LNET_STD_SYN) || (protocol->ucFrameCheck == LNET_STREAM_SYN))
 				{
 					protocol->ucFrameCheck = (~protocol->ucFrameCheck) & 0xFF;
 				}
@@ -224,7 +214,7 @@ static void communicate(tLNet* protocol)
 
 			case LNET_STATE_CRC:
 				protocol->ucFrameCheck &= 0xFF;
-				if ((protocol->ucFrameCheck == LNET_STD_SYN) || (protocol->ucFrameCheck == LNET_OSM_SYN))
+				if ((protocol->ucFrameCheck == LNET_STD_SYN) || (protocol->ucFrameCheck == LNET_STREAM_SYN))
 				{
 					protocol->ucFrameCheck = (~protocol->ucFrameCheck) & 0xFF;
 				}
@@ -258,14 +248,12 @@ static void communicate(tLNet* protocol)
 				break;
 		}	/* switch end */
 	}		/* rx while end */
-
-	LNet_OnlineScope(protocol);
 }
 
 
 static void checkFill(tLNet* protocol, uint8 data, tLNetFrameState* stateVar, tLNetFrameState state)
 {
-	if ((data == LNET_STD_SYN) || (data == LNET_OSM_SYN))
+	if ((data == LNET_STD_SYN) || (data == LNET_STREAM_SYN))
 	{
 		lastSyn = data;
 		nextGlobalState = state;
@@ -277,80 +265,6 @@ static void checkFill(tLNet* protocol, uint8 data, tLNetFrameState* stateVar, tL
 	}
 }
 
-
-/* online scope mode (osm) */
-static void LNet_OnlineScope(tLNet* protocol)
-{
-	uint16 i, j;
-	static uint32 txBufFull = (uint32)0;
-	uint8 checksum;
-
-	/* if scope pointer is not NULL, scope state is 5 (online running) and */
-	/* prescaler counter is 0 -> send osm frame */
-	if ((TableStruct->piScope != 0) && (TableStruct->piScope->state == SCOPE_SAMPLE_ONLINE))
-	{
-		/* call TxFifoFree function (pointer to function located in protocol, */
-		/* functions itself is located in the communication interface file */
-		/* (e.g. SCI) */
-		/* tx fifo must have frame data + lnet overhead (+4) free bytes */
-		if ((protocol->hwInterface->getTxFifoFree(HW_INTERFACE) >= (TableStruct->piScope->txFrameSize + 4)) && \
-		    (TableStruct->piScope->stfCnt >= TableStruct->piScope->stf))
-		{
-            TableStruct->piScope->stfCnt = 0;
-			/* send osm frame */
-			protocol->hwInterface->send(HW_INTERFACE, LNET_OSM_SYN);
-			protocol->hwInterface->send(HW_INTERFACE, TableStruct->piScope->txFrameSize);
-			protocol->hwInterface->send(HW_INTERFACE, protocol->node);
-
-			protocol->hwInterface->send(HW_INTERFACE, LOW(TableStruct->piScope->timestamp));
-			protocol->hwInterface->send(HW_INTERFACE, HIGH(TableStruct->piScope->timestamp));
-
-			checksum = LNET_OSM_SYN + TableStruct->piScope->txFrameSize + \
-			    protocol->node + LOW(TableStruct->piScope->timestamp) + HIGH(TableStruct->piScope->timestamp);
-
-            i = (uint16)0;
-            do
-            {
-                j = (uint16)0;
-                do
-                {
-#if defined(__DATA_WIDTH_16BIT__)
-                    uint16 tmp;
-                    tmp = *((uint16*)TableStruct->piScope->channelAddr[i] + j);
-                    protocol->hwInterface->send(HW_INTERFACE, (uint8)tmp);
-                    protocol->hwInterface->send(HW_INTERFACE, (uint8)(tmp >> 8));
-                    checksum += (tmp & 0xFF);
-                    checksum += (tmp >> 8);
-#elif defined(__DATA_WIDTH_8BIT__)
-                    /* procedure not tested yet */
-                    uint8 tmp;
-                    tmp = *((uint8*) TableStruct->piScope->channelAddr[i] + j);
-                    protocol->hwInterface->send(HW_INTERFACE, tmp);
-                    checksum += tmp;									
-#else
-#error DATA WIDTH NOT DEFINED
-#endif
-                    j++;
-                }
-                while (j < TableStruct->piScope->dataSize[i]);
-                i++;
-            }
-            while(i < TableStruct->piScope->noChannels);
-
-            checksum &= 0xFF;
-			if (checksum == LNET_OSM_SYN)
-			{
-				checksum = ~checksum;
-			}
-			protocol->hwInterface->send(HW_INTERFACE, checksum);
-		}
-		else
-		{
-			/* debug: counter of failed transfers due to full tx fifo */
-			txBufFull++;
-		}
-	}
-}
 
 /**
  * @brief Receives and checks size.

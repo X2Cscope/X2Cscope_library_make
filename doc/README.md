@@ -11,7 +11,7 @@ This folder is the **single source of truth** for the protocol between the X2Csc
 | [`scope_streaming.md`](scope_streaming.md) | Normative, **draft** | Extension: scope streaming (Stream Control `0x16`, stream frames with SYN `0x02`), issue #13. |
 | *LNet Documentation*, LCM, LNet v6 (not in this repository, see below) | Informative (external) | LNet version 6, document version 9, June 28 2023. Not implemented; wire-incompatible with v5. |
 | [`lnet_v5_v6_comparison.md`](lnet_v5_v6_comparison.md) | Informative | Differences between LNet v5 and v6, migration effort, memory impact. |
-| [`online_scope_mode.md`](online_scope_mode.md) | Informative | How the legacy online scope mode works and why it is broken; host-side findings. |
+| [`online_scope_mode.md`](online_scope_mode.md) | Informative | How the legacy online scope mode worked and why it was removed; host-side findings. |
 
 ## Precedence
 
