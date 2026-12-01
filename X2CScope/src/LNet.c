@@ -38,6 +38,7 @@
  */
 #include "Services.h"
 #include "LNet.h"
+#include "Scope_Stream.h"
 
 #define HW_INTERFACE (protocol->hwInterface)
 
@@ -73,9 +74,22 @@ static void communicate(tLNet* protocol)
 	tSERVICEFunction* svTable;
 	/* current received message byte */
 	uint8 msg;
+	/* scope streaming, NULL unless X2Cscope_EnableStreaming() was called */
+	const tScopeStreamHooks* stream = ScopeStreamHooks;
+	uint8 streamBusy = 0;
 
-	/* send procedure */
-	while ((protocol->ucCommState == SEND_ALLOWED) && protocol->hwInterface->isSendReady(HW_INTERFACE))
+	/* a stream frame that is being sent is finished first: frames are never interrupted */
+	if (stream != (const tScopeStreamHooks*)0)
+	{
+		if (stream->txBusy())
+		{
+			stream->tx(HW_INTERFACE, protocol->node);
+		}
+		streamBusy = stream->txBusy();
+	}
+
+	/* send procedure (response) */
+	while (!streamBusy && (protocol->ucCommState == SEND_ALLOWED) && protocol->hwInterface->isSendReady(HW_INTERFACE))
 	{
 		switch (protocol->ucSndState)
 		{
@@ -142,6 +156,13 @@ static void communicate(tLNet* protocol)
 				break;
 		}	/* switch end */
 	}		/* tx while end */
+
+	/* no response pending: send stream samples. Requests are received while a stream frame is
+	   being sent (doc/scope_streaming.md §8.2); the stream frame does not use the frame buffer. */
+	if ((stream != (const tScopeStreamHooks*)0) && (protocol->ucCommState == RECEIVE_ALLOWED))
+	{
+		stream->tx(HW_INTERFACE, protocol->node);
+	}
 
 	/* receive procedure */
 	while ((protocol->ucCommState == RECEIVE_ALLOWED) && protocol->hwInterface->isReceiveDataAvailable(HW_INTERFACE))
@@ -220,6 +241,11 @@ static void communicate(tLNet* protocol)
 				}
 				if (protocol->ucFrameCheck == msg)
 				{
+					/* any valid frame from the host restarts the stream keep-alive */
+					if (stream != (const tScopeStreamHooks*)0)
+					{
+						stream->rxFrame();
+					}
 					if (protocol->ucFrameData[0] <= MAX_SERVICE_ID)
 					{
 						/* elements are function pointers */

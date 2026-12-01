@@ -38,6 +38,7 @@
  */
 #include "CommonFcts.h"
 #include "Scope_Main.h"
+#include "Scope_Stream.h"
 
 /* private prototypes */
 static uint8 isTriggerEvent(SCOPE_MAIN *pTScope, uint64 curTrgValue);
@@ -64,6 +65,11 @@ static tBlockFunctions* getBlockFunction(const tBlockFunctions* blockFuncTable, 
  * Scope version.
  */
 #define SCOPE_VERSION ((uint8)2)
+/** Scope version with scope streaming (Stream Control service 0x16), reported after X2Cscope_EnableStreaming() */
+#define SCOPE_VERSION_STREAMING ((uint8)3)
+
+/* Scope streaming entry points; NULL unless X2Cscope_EnableStreaming() was called (Scope_Stream.c) */
+const tScopeStreamHooks* volatile ScopeStreamHooks = (const tScopeStreamHooks*)0;
 
 #define SOURCE_TYPE_ADDRESS ((uint8)0)
 #define SOURCE_TYPE_CONTROLBLOCK ((uint8)1)
@@ -134,7 +140,7 @@ void Scope_Main_Update(SCOPE_MAIN *pTScope)
 
                 /* if size of next data size would exceed SCOPE_SIZE, the */
                 /* offline sampling mode will be stopped (change to idle state) */
-                if ((pTScope->offlinePtr + pTScope->dataSizeTotal) > pTScope->scopeSize)
+                if ((pTScope->offlinePtr + pTScope->dataSizeTotal) > pTScope->arraySize)
                 {
                     pTScope->state = SCOPE_IDLE;
                 }
@@ -147,7 +153,7 @@ void Scope_Main_Update(SCOPE_MAIN *pTScope)
 			{
 				pTScope->stfCnt = (uint16)0;
 				/* reset array ptr if next dataset would exceed scope buffer size */
-				if (pTScope->offlinePtr + pTScope->dataSizeTotal > pTScope->scopeSize)
+				if (pTScope->offlinePtr + pTScope->dataSizeTotal > pTScope->arraySize)
 				{
 					pTScope->offlinePtr = (int32)0;
 				}
@@ -236,7 +242,7 @@ void Scope_Main_Update(SCOPE_MAIN *pTScope)
             {
                 pTScope->stfCnt = (uint16)0;
 
-				if ((pTScope->offlinePtr + pTScope->dataSizeTotal) > pTScope->scopeSize)
+				if ((pTScope->offlinePtr + pTScope->dataSizeTotal) > pTScope->arraySize)
 				{
 					pTScope->offlinePtr = (uint32)0;
 				}
@@ -251,6 +257,12 @@ void Scope_Main_Update(SCOPE_MAIN *pTScope)
 
 			}
 			break;
+	}
+
+	/* scope streaming samples independently of the offline capture */
+	if (ScopeStreamHooks != (const tScopeStreamHooks*)0)
+	{
+		ScopeStreamHooks->update();
 	}
 }
 
@@ -291,7 +303,7 @@ uint8 Scope_Main_Load(SCOPE_MAIN *pTScope,uint8 *ucData)
 	ucData[26] = (uint8)((pTScope->arraySize >> 16) & 0xFF);
 	ucData[27] = (uint8)((pTScope->arraySize >> 24) & 0xFF);
 
-	ucData[28] = (uint8)0x80 + SCOPE_VERSION;
+	ucData[28] = (uint8)0x80 + ((ScopeStreamHooks != (const tScopeStreamHooks*)0) ? SCOPE_VERSION_STREAMING : SCOPE_VERSION);
 
 	return ((uint8)29);
 }
@@ -339,6 +351,12 @@ uint8 Scope_Main_Save(SCOPE_MAIN *pTScope, uint8 *ucData, uint8 ucFRMlen)
 	   /* executed in sample time irq */
 	   pTScope->state = SCOPE_IDLE;
 	   pTScope->noChannels = (uint8)0;
+
+	   /* offline region (doc/scope_streaming.md §4): the whole array unless a stream holds a ring */
+	   if ((ScopeStreamHooks == (const tScopeStreamHooks*)0) || !ScopeStreamHooks->isRunning())
+	   {
+		   pTScope->arraySize = (uint32)pTScope->scopeSize;
+	   }
 
        /* Scope Save Frame contains the following parameters: */
        /* - Scope State (1 byte) */
@@ -426,8 +444,8 @@ uint8 Scope_Main_Save(SCOPE_MAIN *pTScope, uint8 *ucData, uint8 ucFRMlen)
 
           pTScope->dataSizeTotal += pTScope->dataSize[i];
 
-          pTScope->maxUsedLength = pTScope->scopeSize - \
-        		  (pTScope->scopeSize % pTScope->dataSizeTotal);
+          pTScope->maxUsedLength = pTScope->arraySize - \
+        		  (pTScope->arraySize % pTScope->dataSizeTotal);
 
           ptr += (uint8)5;
           i++;
@@ -569,6 +587,12 @@ uint8 Scope_Main_Save(SCOPE_MAIN *pTScope, uint8 *ucData, uint8 ucFRMlen)
 	   /* in sample time irq */
 	   pTScope->noChannels = ucData[1];
 	   pTScope->state = (tScopeState)ucData[0];
+
+	   /* a changed channel list stops a running stream */
+	   if (ScopeStreamHooks != (const tScopeStreamHooks*)0)
+	   {
+		   ScopeStreamHooks->afterSave(pTScope);
+	   }
 
        return ((uint8)0);
    }

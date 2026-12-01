@@ -70,6 +70,14 @@ void X2Cscope_Init(void); // Init X2Cscope and hook communication interfaces.
 void X2Cscope_Communicate(void); // Communicate with X2Cscope GUI on PC side (Call in idle loop)
 void X2Cscope_Update(void); // Sample point of scope functionality (Call with fixed periods)
 
+/* Scope streaming (optional). X2Cscope_EnableStreaming() links the streaming code and enables the
+   Stream Control service; call it once after X2Cscope_Init(). Applications that do not call it keep
+   the size of the library without streaming. */
+void X2Cscope_EnableStreaming(void);
+/* Call from the transport code when the host connection is lost (e.g. TCP connection closed):
+   a running stream stops immediately. Does nothing if streaming is not enabled. */
+void X2Cscope_HostDisconnected(void);
+
 #ifdef __cplusplus
 }
 #endif

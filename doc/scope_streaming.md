@@ -1,6 +1,6 @@
 # X2Cscope Scope Streaming – LNet Extension (Draft 2, push mode)
 
-Status: **draft** for issue #13. Firmware and host (mchplnet / pyX2Cscope) are implemented against this document.
+Status: **draft** for issue #13. The firmware implements it in `X2CScope/src/Scope_Stream.c` (host tests in `tests/host/test_scope_stream.c`); mchplnet / pyX2Cscope are implemented against this document.
 Draft 2 replaces the polled design of draft 1.
 
 This is an extension of the X2Cscope LNet profile ([`lnet/x2cscope_lnet_profile.md`](lnet/x2cscope_lnet_profile.md), §9), which is based on LNet v5 (*LNet Documentation*, LCM, LNet version 5; not published in this repository).
@@ -117,7 +117,8 @@ Service ID: `0x16`
 
 **Behaviour:**
 - **start:** allowed only while the offline capture is idle (scope state 0); otherwise error `0x24`. A running stream is restarted with the new parameters. The tick counter, lost counters and ring are reset.
-- **stop:** always allowed. The device sends a final stream frame with the "stopped" flag (section 7).
+- **stop:** always allowed. If a stream was running, the device sends a final stream frame with the "stopped" flag (section 7); samples still in the ring are discarded. Without a running stream nothing is sent.
+- **Restart timing:** a start while a stream frame is being sent is answered at once; the ring is set up when that frame is complete (a frame is never interrupted, and its samples are not overwritten).
 - **set prescaler:** allowed at any time while running. It takes effect at the next stream sample, and the first frame with the new prescaler has the "prescaler changed" flag.
 - **status:** read only.
 
@@ -178,6 +179,7 @@ Service ID: `0x16`
 - `flush()` is called after every stream frame, as after standard frames, so the TCP and CAN examples send it.
 
 ### 8.3 Lost samples and drop mode
+- **The lost counter of a frame is the gap before its first sample.** The interrupt records the lost total when it resumes after drop mode (new epoch, section 8.7); the first frame of that epoch reports the difference. Frames inside an epoch report 0. So `timestamp = previous timestamp + previous k × (p + 1) + lost × (p + 1)` holds for every frame without the "prescaler changed" flag.
 - When a stream sample is due and the ring is full, the device enters **drop mode**. It drops all due samples, counting them, **until the ring is empty**, then resumes with the next due sample.
 - **Reason:** the gap is then always at a frame boundary, and the first frame after the gap starts with an exact timestamp. No per-sample timestamps are needed (no extra RAM or bandwidth).
 - **Cost:** after an overflow, up to one ring's worth of additional samples is dropped. Overflow is an error case that the ring size (section 9) and the automatic prescaler should prevent.
@@ -337,7 +339,8 @@ Streaming is new code with new names. The OSM code is deleted, because its struc
 
 | Function | Purpose |
 |---|---|
-| `X2Cscope_HostDisconnected()` | Called by the user's transport code when the host connection is lost (section 8.6) |
+| `X2Cscope_EnableStreaming()` | Enables streaming; call once after `X2Cscope_Init()`. Only applications that call it link `Scope_Stream.o`, register service `0x16` and report scope version 3. Without it, Stream Control is answered with `0x21` and the scope version stays 2. |
+| `X2Cscope_HostDisconnected()` | Called by the user's transport code when the host connection is lost (section 8.6). Does nothing if streaming is not enabled. |
 
 ### 13.3 Transport examples
 
