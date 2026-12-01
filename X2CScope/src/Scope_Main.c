@@ -43,6 +43,7 @@
 static uint8 isTriggerEvent(SCOPE_MAIN *pTScope, uint64 curTrgValue);
 static uint64 getTriggerValue(SCOPE_MAIN *pTScope);
 static void sampleData(SCOPE_MAIN *pTScope);
+static uint8 isValidScopeState(uint8 state);
 
 //extern ALIGNTYPE ScopeArray[];
 
@@ -97,8 +98,6 @@ void Scope_Main_Init(SCOPE_MAIN *pTScope, void* scopeArray,  uint16_t scope_size
 	pTScope->noChannels = (uint8)0;
 	pTScope->stf = (uint16)0;
     pTScope->stfCnt = (uint16)0;
-	pTScope->timestamp = (uint16)0;
-    pTScope->txFrameSize = (uint8)0;
 	pTScope->trgDelay = (int32)0;
 	pTScope->trgEventPos = (int32)0;
 	pTScope->trgCountReached = (uint8)0;
@@ -125,10 +124,6 @@ void Scope_Main_Update(SCOPE_MAIN *pTScope)
 	{
 		case SCOPE_IDLE:
 			break;
-		case SCOPE_SAMPLE_ONLINE:
-			pTScope->timestamp++;
-            pTScope->stfCnt++;
-            break;
         case SCOPE_SAMPLE_OFFLINE:
             /* check if sample time prescaler is reached */
             if (pTScope->stfCnt++ >= pTScope->stf)
@@ -144,20 +139,6 @@ void Scope_Main_Update(SCOPE_MAIN *pTScope)
                     pTScope->state = SCOPE_IDLE;
                 }
             }
-            pTScope->timestamp++;
-            break;
-        /* wait for trigger in online mode */
-        case SCOPE_WAITTRGPOS_ONLINE:
-        case SCOPE_WAITTRGNEG_ONLINE:
-        	curTrgValue = getTriggerValue(pTScope);
-        	if (isTriggerEvent(pTScope, curTrgValue))
-        	{
-        		pTScope->state = SCOPE_SAMPLE_ONLINE;
-        	}
-        	else
-        	{
-        		pTScope->trgLastValue = curTrgValue;
-        	}
             break;
 
         /* wait for trigger in offline mode */
@@ -343,6 +324,12 @@ uint8 Scope_Main_Save(SCOPE_MAIN *pTScope, uint8 *ucData, uint8 ucFRMlen)
        {
     	   return ((uint8)1);
        }
+       /* send error for an unknown scope state; states 3-6 are reserved */
+       /* (4-6 were the removed online scope mode) */
+       else if (!isValidScopeState(ucData[0]))
+       {
+    	   return ((uint8)1);
+       }
 
 	   /* IMPORTANT - DO NOT MOVE THIS SETION TO OTHER PARTS */
 	   /* OF THE SAVE FUNCTION */
@@ -371,15 +358,12 @@ uint8 Scope_Main_Save(SCOPE_MAIN *pTScope, uint8 *ucData, uint8 ucFRMlen)
 	   /* - Trigger Delay (4 bytes) */
 	   /* - Trigger Edge (1 byte) */
 	   /* - Trigger mode (1 byte) */
-       pTScope->timestamp = (uint16)0;
        pTScope->offlinePtr = (uint32)0;
        pTScope->stf = (uint16)ucData[2] + ((uint16)ucData[3] << 8);
        pTScope->stfCnt = pTScope->stf;
        pTScope->trgLastValue = (int32)0;
 
        pTScope->dataSizeTotal = (uint8)0;
-       /* 2 bytes for 16 bit timestamp */
-       pTScope->txFrameSize = (uint8)2;
 
 	   pTScope->trgCountReached = (uint8)0;
 	   pTScope->trgEventPos = (int32)0;
@@ -441,13 +425,6 @@ uint8 Scope_Main_Save(SCOPE_MAIN *pTScope, uint8 *ucData, uint8 ucFRMlen)
           pTScope->dataSize[i] = (uint16)ucData[ptr + 4];
 
           pTScope->dataSizeTotal += pTScope->dataSize[i];
-#if defined(__DATA_WIDTH_16BIT__)
-          pTScope->txFrameSize += (pTScope->dataSize[i]*2);
-#elif defined(__DATA_WIDTH_8BIT__)
-          pTScope->txFrameSize += (pTScope->dataSize[i]);
-#else
-#error DATA WIDTH NOT DEFINED
-#endif
 
           pTScope->maxUsedLength = pTScope->scopeSize - \
         		  (pTScope->scopeSize % pTScope->dataSizeTotal);
@@ -981,6 +958,25 @@ static void sampleData(SCOPE_MAIN *pTScope)
 /*
  * Returns block functions from block function table.
  */
+/**
+ * Returns 1 if a Save Parameter request may set this scope state.
+ * States 3-6 are reserved (4-6 were the online scope mode, which was removed).
+ */
+static uint8 isValidScopeState(uint8 state)
+{
+	switch (state)
+	{
+		case SCOPE_IDLE:
+		case SCOPE_WAITTRG_OFFLINE:
+		case SCOPE_SAMPLE_OFFLINE:
+		case SCOPE_TRG_SAMPLE_OFFLINE:
+		case SCOPE_WAIT_TRG_NEG_DELAY:
+			return ((uint8)1);
+		default:
+			return ((uint8)0);
+	}
+}
+
 static tBlockFunctions* getBlockFunction(const tBlockFunctions* blockFuncTable, uint16 blockId)
 {
 	uint16 i = 0;

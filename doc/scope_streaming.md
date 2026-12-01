@@ -329,7 +329,7 @@ Streaming is new code with new names. The OSM code is deleted, because its struc
 | `getTxFifoFree` in `tInterface`, `SerialGeneric.c` stub | – (not needed) |
 | `SV_ID_SVOSMCONTROL` (0x1A) | `SV_ID_STREAMCONTROL` (0x16) |
 
-- **Scope states 4–6 stay reserved.** A Save Parameter with state 4, 5 or 6 is answered with `0x14` Format error. No host uses them.
+- **Scope states 3–6 stay reserved.** A Save Parameter with state 3, 4, 5 or 6 is answered with `0x14` Format error. No host uses them. (Done: the online scope mode is removed.)
 - **Load Parameter (scope block) keeps its byte layout,** with only the scope-version byte changing to `0x83`. Hosts read serialised fields, not the `SCOPE_MAIN` struct, so the struct can change.
 - **`checkFill()` keeps treating `0x02` as a reserved value** in received frames, as LNet §3.6 requires.
 

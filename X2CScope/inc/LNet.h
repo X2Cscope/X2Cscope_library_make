@@ -42,7 +42,7 @@
 #include "CommonFcts.h"
 
 #define LNET_STD_SYN ((uint8)0x55)
-#define LNET_OSM_SYN ((uint8)0x02)
+#define LNET_STREAM_SYN ((uint8)0x02)  /* reserved for stream frames; data bytes with this value get a fill byte */
 /* can't be changed -> length dependency */
 #define LNET_FILL    ((uint8)0x00)
 
