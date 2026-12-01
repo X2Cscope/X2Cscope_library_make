@@ -1,0 +1,711 @@
+/*
+ * This file is licensed according to the BSD 3-clause license as follows:
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *     * Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *     * Neither the name of the "Linz Center of Mechatronics GmbH" and "LCM" nor
+ *       the names of its contributors may be used to endorse or promote products
+ *       derived from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL "Linz Center of Mechatronics GmbH" BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+/*
+ * This file is part of X2Cscope firmware implementation.
+ *
+ * Scope streaming, LNet extension (doc/scope_streaming.md): service 0x16 Stream Control and stream
+ * frames (SYN 0x02) pushed from a ring at the end of the scope array.
+ *
+ * Concurrency (§8.7): streamUpdate() runs in X2Cscope_Update() (interrupt), everything else in
+ * X2Cscope_Communicate() (main loop). Every shared variable has exactly one writer; counters are
+ * free-running and compared by difference. The interrupt publishes sample data before the write
+ * count, and a new epoch (start, prescaler change, recovery from drop mode) before its first sample.
+ */
+#include "Scope_Stream.h"
+#include "Services.h"
+#include "LNet.h"
+#include "X2Cscope.h"
+
+#if !defined(__DATA_WIDTH_8BIT__)
+#error Scope streaming supports 8-bit data width targets only
+#endif
+
+extern volatile tTableStruct* TableStruct;
+
+/* Stream Control commands (request data byte 0) */
+#define STREAM_CMD_STOP          ((uint8)0x00)
+#define STREAM_CMD_START         ((uint8)0x01)
+#define STREAM_CMD_PRESCALER     ((uint8)0x02)
+#define STREAM_CMD_STATUS        ((uint8)0x03)
+
+/* Request sizes including the service ID */
+#define STREAM_REQ_SIZE_SHORT     ((uint8)2)    /* stop, status */
+#define STREAM_REQ_SIZE_PRESCALER ((uint8)4)
+#define STREAM_REQ_SIZE_START     ((uint8)12)
+#define STREAM_RESP_SIZE          ((uint8)18)   /* service ID, error ID, 16 data bytes */
+
+/* Start flags */
+#define STREAM_START_AUTO_PRESCALER ((uint8)0x01)
+
+/* Stream frame */
+#define STREAM_FRAME_TYPE_SAMPLES ((uint8)0x01)
+#define STREAM_HEADER_SIZE        ((uint8)11)
+#define STREAM_PREFIX_SIZE        ((uint8)3)    /* SYN, SIZE, NODE */
+#define STREAM_MAX_DATA           ((uint8)(255 - 11))
+#define STREAM_FLAG_LOST          ((uint8)0x01)
+#define STREAM_FLAG_PRESCALER     ((uint8)0x02)
+#define STREAM_FLAG_STOPPED       ((uint8)0x04)
+#define STREAM_FLAG_CONFIG        ((uint8)0x08)
+#define STREAM_FLAG_HOST_LOST     ((uint8)0x10)
+
+#define STREAM_LOSS_FRAMES_AUTO   ((uint8)2)    /* frames in a row with losses before doubling */
+#define STREAM_MAX_SAMPLE_SIZE    ((uint8)64)
+
+typedef struct {
+	uint8 mask;
+	uint16 prescaler;
+	uint16 ringSamples;
+	uint8 flags;
+	uint32 keepAlive;
+	uint8 sampleSize;
+	uint8 noChannels;
+	uint8* chAddr[MAX_SCOPE_CHANNELS];
+	uint8 chSize[MAX_SCOPE_CHANNELS];
+	uint8 snapCount;
+	void* snapAddr[MAX_SCOPE_CHANNELS];
+	uint8 snapSize[MAX_SCOPE_CHANNELS];
+} tStreamConfig;
+
+typedef struct {
+	/* configuration, written by the main loop while the interrupt does not sample */
+	tStreamConfig cfg;
+	uint8* ring;
+	uint8* ringEnd;
+
+	/* written by the main loop, read by the interrupt */
+	volatile uint8 running;           /* the interrupt also clears it on a keep-alive timeout */
+	volatile uint16 rCount;           /* samples sent (free-running) */
+	volatile uint8 adoptedSeq;        /* last epoch the main loop has taken over */
+	volatile uint16 pendingPrescaler;
+	volatile uint8 pendingSeq;
+	volatile uint8 rxCount;           /* valid frames received */
+
+	/* written by the interrupt, read by the main loop */
+	volatile uint16 wCount;           /* samples stored (free-running) */
+	volatile uint16 lost;             /* samples lost (free-running) */
+	volatile uint32 epTick;           /* epoch: tick of its first sample */
+	volatile uint16 epPrescaler;      /* epoch: prescaler */
+	volatile uint16 epStart;          /* epoch: wCount of its first sample */
+	volatile uint16 epLost;           /* epoch: lost samples before its first sample */
+	volatile uint8 epSeq;
+	volatile uint8 isrStopReason;     /* != 0: stopped by the interrupt */
+
+	/* interrupt only */
+	uint16 prescaler;
+	uint16 cnt;
+	uint32 tick;
+	uint8 dropMode;
+	uint8* wPtr;
+	uint8 appliedSeq;
+	uint8 rxSeen;
+	uint32 idleTicks;
+
+	/* main loop only */
+	uint8* rPtr;
+	uint32 nextTick;                  /* tick of the next sample to send */
+	uint16 curPrescaler;              /* prescaler of the adopted epoch */
+	uint16 reportedPrescaler;         /* prescaler reported by Stream Control */
+	uint16 lostReported;
+	uint16 epochLost;                 /* lost samples to report in the next frame */
+	uint8 lossFrames;
+	uint8 prescalerChanged;
+	uint8 finalFlags;                 /* != 0: final "stopped" frame to send */
+	uint8 startPending;
+	tStreamConfig pending;
+
+	/* frame being sent (main loop) */
+	uint8 txActive;
+	uint8 txHeader[STREAM_PREFIX_SIZE + STREAM_HEADER_SIZE];
+	uint16 txPos;
+	uint16 txLen;
+	uint8 txSum;
+	uint8 txFill;
+	uint8* txSrc;
+	uint8 txK;
+} tStream;
+
+static tStream s;
+
+/* ------------------------------------------------------------------ interrupt context */
+
+static void storeSample(void)
+{
+	uint8 i, j;
+	for (i = 0; i < s.cfg.noChannels; i++)
+	{
+		const uint8* src = s.cfg.chAddr[i];
+		for (j = 0; j < s.cfg.chSize[i]; j++)
+		{
+			*s.wPtr++ = src[j];
+		}
+	}
+	if (s.wPtr >= s.ringEnd)
+	{
+		s.wPtr = s.ring;
+	}
+}
+
+static void streamUpdate(void)
+{
+	uint16 used;
+	uint8 newEpoch = 0;
+	uint8 store = 1;
+
+	if (!s.running)
+	{
+		return;
+	}
+
+	/* keep-alive (§8.6): any valid frame from the host restarts the timeout */
+	if (s.cfg.keepAlive != 0)
+	{
+		if (s.rxSeen != s.rxCount)
+		{
+			s.rxSeen = s.rxCount;
+			s.idleTicks = 0;
+		}
+		else if (++s.idleTicks >= s.cfg.keepAlive)
+		{
+			s.running = 0;
+			s.isrStopReason = STREAM_FLAG_HOST_LOST;
+			return;
+		}
+	}
+
+	if (s.cnt++ >= s.prescaler)
+	{
+		s.cnt = 0;
+
+		/* a new prescaler starts a new epoch; only one epoch may wait for the main loop */
+		if ((s.pendingSeq != s.appliedSeq) && (s.adoptedSeq == s.epSeq))
+		{
+			s.appliedSeq = s.pendingSeq;
+			s.prescaler = s.pendingPrescaler;
+			newEpoch = 1;
+		}
+
+		used = (uint16)(s.wCount - s.rCount);
+		if (s.dropMode)
+		{
+			/* drop until the ring is empty (§8.3), so the gap is at a frame boundary */
+			if ((used == 0) && (s.adoptedSeq == s.epSeq))
+			{
+				s.dropMode = 0;
+				newEpoch = 1;
+			}
+			else
+			{
+				store = 0;
+			}
+		}
+		else if (used >= s.cfg.ringSamples)
+		{
+			s.dropMode = 1;
+			store = 0;
+		}
+
+		if (store)
+		{
+			if (newEpoch)
+			{
+				s.epTick = s.tick;
+				s.epPrescaler = s.prescaler;
+				s.epStart = s.wCount;
+				s.epLost = s.lost;
+				s.epSeq++;
+			}
+			storeSample();
+			s.wCount++;
+		}
+		else
+		{
+			s.lost++;
+		}
+	}
+	s.tick++;
+}
+
+/* ------------------------------------------------------------------ main loop: configuration */
+
+static void stopStream(uint8 reason)
+{
+	uint8 wasActive = s.running || s.startPending;
+	s.running = 0;
+	s.startPending = 0;
+	if (wasActive)
+	{
+		s.finalFlags = (uint8)(STREAM_FLAG_STOPPED | reason);
+	}
+}
+
+static void applyStart(void)
+{
+	SCOPE_MAIN* scope = TableStruct->piScope;
+	uint32 ringBytes = (uint32)s.pending.ringSamples * s.pending.sampleSize;
+
+	s.cfg = s.pending;
+	s.ring = (uint8*)scope->arrayAddr + scope->arraySize;
+	s.ringEnd = s.ring + ringBytes;
+	s.wPtr = s.ring;
+	s.rPtr = s.ring;
+	s.wCount = 0;
+	s.rCount = 0;
+	s.lost = 0;
+	s.lostReported = 0;
+	s.tick = 0;
+	s.prescaler = s.cfg.prescaler;
+	s.cnt = s.cfg.prescaler;            /* first sample at the first tick */
+	s.dropMode = 0;
+	s.appliedSeq = s.pendingSeq;
+	s.epTick = 0;
+	s.epPrescaler = s.cfg.prescaler;
+	s.epStart = 0;
+	s.epLost = 0;
+	s.epochLost = 0;
+	s.epSeq++;
+	s.adoptedSeq = s.epSeq;
+	s.nextTick = 0;
+	s.curPrescaler = s.cfg.prescaler;
+	s.prescalerChanged = 0;
+	s.lossFrames = 0;
+	s.idleTicks = 0;
+	s.rxSeen = s.rxCount;
+	s.isrStopReason = 0;
+	s.startPending = 0;
+	s.running = 1;                      /* last: the interrupt starts sampling */
+}
+
+static void requestPrescaler(uint16 prescaler)
+{
+	s.pendingPrescaler = prescaler;
+	s.pendingSeq++;
+	s.reportedPrescaler = prescaler;
+}
+
+/* Validate a start request and prepare it in s.pending. Returns the LNet error ID. */
+static uint8 prepareStart(const uint8* d)
+{
+	SCOPE_MAIN* scope = TableStruct->piScope;
+	tStreamConfig* c = &s.pending;
+	uint32 ringBytes, offline;
+	uint8 i, n = 0;
+	uint16 size = 0;
+
+	c->mask = d[2];
+	c->prescaler = (uint16)(d[3] + ((uint16)d[4] << 8));
+	c->ringSamples = (uint16)(d[5] + ((uint16)d[6] << 8));
+	c->flags = d[7];
+	c->keepAlive = (uint32)d[8] + ((uint32)d[9] << 8) + ((uint32)d[10] << 16) + ((uint32)d[11] << 24);
+
+	if ((c->mask == 0) || (c->ringSamples == 0) || (scope == (SCOPE_MAIN*)0))
+	{
+		return ERRORFormat;
+	}
+	for (i = 0; i < MAX_SCOPE_CHANNELS; i++)
+	{
+		if (c->mask & (uint8)(1u << i))
+		{
+			if (i >= scope->noChannels)
+			{
+				return ERRORFormat;
+			}
+			c->chAddr[n] = (uint8*)scope->channelAddr[i];
+			c->chSize[n] = scope->dataSize[i];
+			size += scope->dataSize[i];
+			n++;
+		}
+	}
+	if ((size == 0) || (size > STREAM_MAX_SAMPLE_SIZE))
+	{
+		return ERRORFormat;
+	}
+	if (scope->state != SCOPE_IDLE)
+	{
+		return ERRORScopeBusy;
+	}
+	ringBytes = (uint32)c->ringSamples * size;
+	if (ringBytes >= scope->scopeSize)
+	{
+		return ERRORSizeTooLarge;
+	}
+	offline = ((uint32)scope->scopeSize - ringBytes) & ~(uint32)3;
+	if (offline < scope->dataSizeTotal)
+	{
+		return ERRORSizeTooLarge;
+	}
+
+	c->noChannels = n;
+	c->sampleSize = (uint8)size;
+	c->snapCount = scope->noChannels;
+	for (i = 0; i < scope->noChannels; i++)
+	{
+		c->snapAddr[i] = scope->channelAddr[i];
+		c->snapSize[i] = scope->dataSize[i];
+	}
+
+	/* the offline capture is idle: it uses the reduced region from now on (§4) */
+	scope->arraySize = offline;
+	scope->maxUsedLength = offline - (offline % scope->dataSizeTotal);
+	return ERRORSuccess;
+}
+
+static void put16(uint8* p, uint16 v)
+{
+	p[0] = (uint8)v;
+	p[1] = (uint8)(v >> 8);
+}
+
+static void put32(uint8* p, uint32 v)
+{
+	p[0] = (uint8)v;
+	p[1] = (uint8)(v >> 8);
+	p[2] = (uint8)(v >> 16);
+	p[3] = (uint8)(v >> 24);
+}
+
+/* Service 0x16 Stream Control (§6) */
+static void streamControl(tProtocol* protocol)
+{
+	uint8* d = protocol->ucFRAMEData;
+	uint8 size = protocol->ucFRAMESize;
+	const tStreamConfig* c;
+	uint8 error = ERRORSuccess;
+	uint8 running;
+
+	if (size < STREAM_REQ_SIZE_SHORT)
+	{
+		sendError(protocol, ERRORFormat);
+		return;
+	}
+
+	switch (d[1])
+	{
+		case STREAM_CMD_STOP:
+			error = (size == STREAM_REQ_SIZE_SHORT) ? ERRORSuccess : ERRORFormat;
+			if (error == ERRORSuccess)
+			{
+				stopStream(0);
+			}
+			break;
+		case STREAM_CMD_START:
+			error = (size == STREAM_REQ_SIZE_START) ? prepareStart(d) : ERRORFormat;
+			if (error == ERRORSuccess)
+			{
+				/* a running stream is restarted; the ring is set up when no frame is being sent */
+				s.running = 0;
+				s.reportedPrescaler = s.pending.prescaler;
+				s.startPending = 1;
+			}
+			break;
+		case STREAM_CMD_PRESCALER:
+			error = (size == STREAM_REQ_SIZE_PRESCALER) ? ERRORSuccess : ERRORFormat;
+			if (error == ERRORSuccess)
+			{
+				uint16 prescaler = (uint16)(d[2] + ((uint16)d[3] << 8));
+				if (s.startPending)
+				{
+					s.pending.prescaler = prescaler;
+					s.reportedPrescaler = prescaler;
+				}
+				else
+				{
+					requestPrescaler(prescaler);
+				}
+			}
+			break;
+		case STREAM_CMD_STATUS:
+			error = (size == STREAM_REQ_SIZE_SHORT) ? ERRORSuccess : ERRORFormat;
+			break;
+		default:
+			error = ERRORFormat;
+			break;
+	}
+
+	if (error != ERRORSuccess)
+	{
+		sendError(protocol, error);
+		return;
+	}
+
+	running = (uint8)(s.running || s.startPending);
+	c = s.startPending ? &s.pending : &s.cfg;
+	d[1] = ERRORSuccess;
+	d[2] = running;
+	d[3] = c->mask;
+	put16(&d[4], s.reportedPrescaler);
+	put16(&d[6], c->ringSamples);
+	d[8] = c->sampleSize;
+	put32(&d[9], (TableStruct->piScope != (SCOPE_MAIN*)0) ? TableStruct->piScope->arraySize : 0u);
+	d[13] = c->flags;
+	put32(&d[14], c->keepAlive);
+	protocol->ucFRAMESize = STREAM_RESP_SIZE;
+	protocol->pSnd_Enable(protocol);
+}
+
+/* ------------------------------------------------------------------ main loop: stream frames */
+
+static void adoptEpoch(void)
+{
+	s.nextTick = s.epTick;
+	if (s.epPrescaler != s.curPrescaler)
+	{
+		s.prescalerChanged = 1;
+	}
+	s.curPrescaler = s.epPrescaler;
+	/* the samples lost before this epoch are reported by its first frame (gap at that frame) */
+	s.epochLost = (uint16)(s.epLost - s.lostReported);
+	s.lostReported = s.epLost;
+	s.adoptedSeq = s.epSeq;
+}
+
+static void beginFrame(uint8 node)
+{
+	uint16 w, used, k = 0, lostNow, lostDiff;
+	uint8 seq, flags = 0;
+	uint8* h = s.txHeader;
+
+	if ((s.isrStopReason != 0) && (s.finalFlags == 0))
+	{
+		s.finalFlags = (uint8)(STREAM_FLAG_STOPPED | s.isrStopReason);
+		s.isrStopReason = 0;
+	}
+
+	if (s.finalFlags == 0)
+	{
+		if (s.startPending)
+		{
+			applyStart();
+		}
+		if (!s.running)
+		{
+			return;
+		}
+		w = s.wCount;                    /* before the epoch: see the publish order in streamUpdate() */
+		seq = s.epSeq;
+		if ((seq != s.adoptedSeq) && (s.rCount == s.epStart))
+		{
+			adoptEpoch();
+		}
+		used = (uint16)(w - s.rCount);
+		k = (uint16)(STREAM_MAX_DATA / s.cfg.sampleSize);
+		if (used < k)
+		{
+			k = used;
+		}
+		if (seq != s.adoptedSeq)
+		{
+			/* the next epoch starts inside the ring: end the frame there */
+			uint16 toBoundary = (uint16)(s.epStart - s.rCount);
+			if (k > toBoundary)
+			{
+				k = toBoundary;
+			}
+		}
+		if (k == 0)
+		{
+			return;
+		}
+	}
+
+	if (s.finalFlags != 0)
+	{
+		lostNow = s.lost;
+		lostDiff = (uint16)(s.epochLost + (uint16)(lostNow - s.lostReported));
+		s.lostReported = lostNow;
+	}
+	else
+	{
+		lostDiff = s.epochLost;
+	}
+	s.epochLost = 0;
+	if (lostDiff != 0)
+	{
+		flags |= STREAM_FLAG_LOST;
+	}
+	if (s.prescalerChanged)
+	{
+		flags |= STREAM_FLAG_PRESCALER;
+		s.prescalerChanged = 0;
+	}
+	flags |= s.finalFlags;
+
+	/* automatic prescaler (§8.4): two frames in a row with losses double the sample period */
+	if ((s.finalFlags == 0) && (s.cfg.flags & STREAM_START_AUTO_PRESCALER))
+	{
+		if (lostDiff != 0)
+		{
+			if (++s.lossFrames >= STREAM_LOSS_FRAMES_AUTO)
+			{
+				uint32 doubled = 2u * ((uint32)s.reportedPrescaler + 1u) - 1u;
+				requestPrescaler((doubled > 0xFFFFu) ? (uint16)0xFFFFu : (uint16)doubled);
+				s.lossFrames = 0;
+			}
+		}
+		else
+		{
+			s.lossFrames = 0;
+		}
+	}
+
+	h[0] = LNET_STREAM_SYN;
+	h[1] = (uint8)(STREAM_HEADER_SIZE + k * s.cfg.sampleSize);
+	h[2] = node;
+	h[3] = STREAM_FRAME_TYPE_SAMPLES;
+	h[4] = flags;
+	put32(&h[5], s.nextTick);
+	put16(&h[9], s.curPrescaler);
+	put16(&h[11], lostDiff);
+	h[13] = (uint8)k;
+
+	s.txLen = (uint16)(STREAM_PREFIX_SIZE + STREAM_HEADER_SIZE + k * s.cfg.sampleSize);
+	s.txPos = 0;
+	s.txSum = 0;
+	s.txFill = 0;
+	s.txSrc = s.rPtr;
+	s.txK = (uint8)k;
+	s.txActive = 1;
+}
+
+static void endFrame(void)
+{
+	s.txActive = 0;
+	if (s.txHeader[4] & STREAM_FLAG_STOPPED)
+	{
+		/* final frame sent; the interrupt no longer samples, remaining samples are discarded */
+		s.finalFlags = 0;
+		s.rPtr = s.ring;
+		s.rCount = s.wCount;
+		return;
+	}
+	s.rPtr = s.txSrc;
+	s.nextTick += (uint32)s.txK * ((uint32)s.curPrescaler + 1u);
+	s.rCount = (uint16)(s.rCount + s.txK);   /* after the frame: the samples can now be overwritten */
+}
+
+static void streamTx(tInterface* hw, uint8 node)
+{
+	uint8 b;
+
+	if (!s.txActive)
+	{
+		beginFrame(node);
+	}
+	while (s.txActive && hw->isSendReady(hw))
+	{
+		if (s.txFill)
+		{
+			hw->send(hw, (uint8)0x00);
+			s.txFill = 0;
+		}
+		else if (s.txPos < s.txLen)
+		{
+			if (s.txPos < (uint16)(STREAM_PREFIX_SIZE + STREAM_HEADER_SIZE))
+			{
+				b = s.txHeader[s.txPos];
+			}
+			else
+			{
+				b = *s.txSrc++;
+				if (s.txSrc >= s.ringEnd)
+				{
+					s.txSrc = s.ring;
+				}
+			}
+			hw->send(hw, b);
+			s.txSum = (uint8)(s.txSum + b);
+			/* fill byte after SIZE, NODE and data bytes that look like a SYN (LNet v5 §3.6) */
+			if ((s.txPos != 0) && ((b == LNET_STD_SYN) || (b == LNET_STREAM_SYN)))
+			{
+				s.txFill = 1;
+			}
+			s.txPos++;
+		}
+		else
+		{
+			b = s.txSum;
+			if ((b == LNET_STD_SYN) || (b == LNET_STREAM_SYN))
+			{
+				b = (uint8)~b;
+			}
+			hw->send(hw, b);
+			hw->flush(hw);
+			endFrame();
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ hooks */
+
+static uint8 streamIsRunning(void)
+{
+	return (uint8)(s.running || s.startPending);
+}
+
+/* §5: re-arming with the same channel list keeps the stream; a changed list stops it */
+static void streamAfterSave(const SCOPE_MAIN* scope)
+{
+	uint8 i, same;
+	const tStreamConfig* c = s.startPending ? &s.pending : &s.cfg;
+
+	if (!streamIsRunning())
+	{
+		return;
+	}
+	same = (uint8)(scope->noChannels == c->snapCount);
+	for (i = 0; same && (i < scope->noChannels); i++)
+	{
+		same = (uint8)((scope->channelAddr[i] == c->snapAddr[i]) && (scope->dataSize[i] == c->snapSize[i]));
+	}
+	if (!same)
+	{
+		stopStream(STREAM_FLAG_CONFIG);
+	}
+}
+
+static uint8 streamTxBusy(void)
+{
+	return s.txActive;
+}
+
+static void streamRxFrame(void)
+{
+	s.rxCount++;
+}
+
+static void streamHostLost(void)
+{
+	stopStream(STREAM_FLAG_HOST_LOST);
+}
+
+static const tScopeStreamHooks streamHooks = {
+	streamUpdate, streamIsRunning, streamAfterSave, streamTxBusy, streamTx, streamRxFrame, streamHostLost
+};
+
+void X2Cscope_EnableStreaming(void)
+{
+	X2Cscope_AddService(SV_ID_STREAMCONTROL, streamControl);
+	ScopeStreamHooks = &streamHooks;
+}

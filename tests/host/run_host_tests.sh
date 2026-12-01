@@ -40,6 +40,8 @@ CFLAGS="$CFLAGS -Wno-error -w -Wno-error=incompatible-pointer-types"
 run_test reset_service_default "tests/host/test_reset_service.c $LIBRARY"
 run_test reset_service_app "tests/host/test_reset_service.c $LIBRARY" "-DAPP_RESET"
 run_test scope_states "tests/host/test_scope_states.c $LIBRARY"
+run_test scope_stream "tests/host/test_scope_stream.c $LIBRARY"
+run_test scope_stream_disabled "tests/host/test_scope_stream.c $LIBRARY" "-DNO_STREAMING"
 
 # Library as a static archive, linked like an application with interface/X2Cscope.c: the weak defaults
 # of the optional hooks must be found in the archive.

@@ -24,11 +24,24 @@ static unsigned rxHead, rxTail;
 static uint8_t txBuf[8192];
 static unsigned txLen;
 static int flushCount;
+/* bytes the transport accepts until the next refill; negative = unlimited */
+static int sendBudget = -1;
+/* every n-th readiness query answers 'not ready' (a FIFO that is briefly full); 0 = never */
+static unsigned sendStallEvery;
+static unsigned sendQueries;
 
-void X2CscopeComm_SendByte(uint8_t data) { if (txLen < sizeof(txBuf)) { txBuf[txLen++] = data; } }
+void X2CscopeComm_SendByte(uint8_t data)
+{
+    if (txLen < sizeof(txBuf)) { txBuf[txLen++] = data; }
+    if (sendBudget > 0) { sendBudget--; }
+}
 uint8_t X2CscopeComm_ReceiveByte(void) { return (rxTail < rxHead) ? rxBuf[rxTail++] : 0u; }
 bool X2CscopeComm_IsByteAvailable(void) { return rxTail < rxHead; }
-bool X2CscopeComm_IsSendReady(void) { return true; }
+bool X2CscopeComm_IsSendReady(void)
+{
+    if (sendStallEvery != 0u && (++sendQueries % sendStallEvery) == 0u) { return false; }
+    return sendBudget != 0;
+}
 void X2CscopeComm_Flush(void) { flushCount++; }
 void X2CscopeComm_PostInit(void) { }
 

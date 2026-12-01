@@ -31,6 +31,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "X2CscopeWrapper.h"
+#include "Scope_Stream.h"
 
 /* Debug-build NULL-pointer assertion.
  * Spins in an infinite loop so a connected debugger immediately identifies
@@ -71,6 +72,24 @@ void X2Cscope_Communicate() {
 
 void X2Cscope_Update() {
     X2C_Update();
+}
+
+/* Used by optional modules (scope streaming) to register their service after X2Cscope_Init() */
+void X2Cscope_AddService(uint8 serviceId, void (*service)(tProtocol* protocol))
+{
+    if (serviceId <= MAX_SERVICE_ID)
+    {
+        ((tSERVICEFunction*)protocol.pServiceTable)[serviceId] = service;
+    }
+}
+
+void X2Cscope_HostDisconnected(void)
+{
+    const tScopeStreamHooks* stream = ScopeStreamHooks;
+    if (stream != NULL)
+    {
+        stream->hostLost();
+    }
 }
 
 void X2Cscope_InitialiseEx(const X2Cscope_Config_t* config)
