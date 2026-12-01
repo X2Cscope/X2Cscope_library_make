@@ -267,14 +267,9 @@ Then open the displayed URL in a browser and follow the same steps as above.
 
 ```python
 from pyx2cscope.x2cscope import X2CScope
-from pyx2cscope.interface import InterfaceType
 
-x2c = X2CScope(
-    elf_file="path/to/firmware.elf",
-    interface=InterfaceType.TCPIP,
-    host="192.168.0.100",
-    port=12666,
-)
+# host= selects TCP/IP; tcp_port defaults to 12666
+x2c = X2CScope(elf_file="path/to/firmware.elf", host="192.168.0.100", tcp_port=12666)
 my_var = x2c.get_variable("my_variable_name")
 print(my_var.get_value())
 my_var.set_value(42)
