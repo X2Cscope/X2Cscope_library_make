@@ -71,7 +71,7 @@ extern volatile tTableStruct* TableStruct;
 #define STREAM_FLAG_CONFIG        ((uint8)0x08)
 #define STREAM_FLAG_HOST_LOST     ((uint8)0x10)
 
-#define STREAM_LOSS_FRAMES_AUTO   ((uint8)2)    /* frames in a row with losses before doubling */
+#define STREAM_AUTO_WINDOW        ((uint8)4)    /* two gaps within this many ring sizes double the prescaler */
 #define STREAM_MAX_SAMPLE_SIZE    ((uint8)64)
 
 typedef struct {
@@ -130,7 +130,8 @@ typedef struct {
 	uint16 reportedPrescaler;         /* prescaler reported by Stream Control */
 	uint16 lostReported;
 	uint16 epochLost;                 /* lost samples to report in the next frame */
-	uint8 lossFrames;
+	uint8 lossFrames;                 /* 1: a gap was reported, waiting for a second one */
+	uint32 okSamples;                 /* samples sent since the last gap */
 	uint8 prescalerChanged;
 	uint8 finalFlags;                 /* != 0: final "stopped" frame to send */
 	uint8 startPending;
@@ -291,6 +292,7 @@ static void applyStart(void)
 	s.curPrescaler = s.cfg.prescaler;
 	s.prescalerChanged = 0;
 	s.lossFrames = 0;
+	s.okSamples = 0;
 	s.idleTicks = 0;
 	s.rxSeen = s.rxCount;
 	s.isrStopReason = 0;
@@ -552,21 +554,28 @@ static void beginFrame(uint8 node)
 	}
 	flags |= s.finalFlags;
 
-	/* automatic prescaler (§8.4): two frames in a row with losses double the sample period */
+	/* automatic prescaler (§8.4): two gaps within STREAM_AUTO_WINDOW ring sizes double the sample
+	   period. Losses are reported only by the first frame after a gap, so the frames in between
+	   are counted as samples, not as "frames without losses". */
 	if ((s.finalFlags == 0) && (s.cfg.flags & STREAM_START_AUTO_PRESCALER))
 	{
 		if (lostDiff != 0)
 		{
-			if (++s.lossFrames >= STREAM_LOSS_FRAMES_AUTO)
+			if (s.lossFrames && (s.okSamples < (uint32)STREAM_AUTO_WINDOW * s.cfg.ringSamples))
 			{
 				uint32 doubled = 2u * ((uint32)s.reportedPrescaler + 1u) - 1u;
 				requestPrescaler((doubled > 0xFFFFu) ? (uint16)0xFFFFu : (uint16)doubled);
 				s.lossFrames = 0;
 			}
+			else
+			{
+				s.lossFrames = 1;
+			}
+			s.okSamples = 0;
 		}
-		else
+		else if (s.okSamples < 0xFFFF0000u)
 		{
-			s.lossFrames = 0;
+			s.okSamples += k;
 		}
 	}
 
