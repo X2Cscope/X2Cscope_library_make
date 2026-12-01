@@ -395,6 +395,30 @@ int main(void)
     r = streamCommand(0x03u);
     check(isStreamResponse(r, 0u) && rd16(&r->data[4]) == st.lastPrescaler, "status reports raised prescaler", "mismatch");
 
+    /* ---- automatic prescaler with a ring larger than one frame (gaps are separated by lossless frames) */
+    resetLog();
+    streamStart(0x07u, 0u, 32u, 0x01u, 0u);
+    for (int i = 0; i < 80; i++)
+    {
+        run(50, 1, -1);                      /* main loop keeps up: many small frames */
+        run(50, 0, -1);                      /* transmitter stalled (e.g. TCP send buffer full) */
+    }
+    run(2000, 1, -1);                        /* no more stalls */
+    drain();
+    st = checkStream(7u, LAYOUT_ALL);
+    check((st.flagsOr & FLAG_PRESCALER) && st.lastPrescaler >= 1u, "auto prescaler, ring 32", "prescaler not raised");
+    check(st.valueErrors == 0u, "auto prescaler, ring 32: samples correct", "wrong values");
+    {
+        /* after the stalls end, the stream has no more gaps */
+        unsigned lateGaps = 0, seen = 0, total = streamFrames();
+        for (unsigned i = 0; i < frameCount; i++)
+        {
+            if (frames[i].syn != LNET_SYN_STREAM) { continue; }
+            if (++seen > (total * 3u) / 4u && rd16(&frames[i].data[8]) != 0u) { lateGaps++; }
+        }
+        check(lateGaps == 0u, "auto prescaler, ring 32: stable afterwards", "still losing samples");
+    }
+
     /* ---- set prescaler from the host */
     resetLog();
     streamStart(0x05u, 0u, 8u, 0u, 0u);

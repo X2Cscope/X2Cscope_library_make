@@ -185,7 +185,7 @@ Service ID: `0x16`
 - **Cost:** after an overflow, up to one ring's worth of additional samples is dropped. Overflow is an error case that the ring size (section 9) and the automatic prescaler should prevent.
 
 ### 8.4 Automatic prescaler (optional, flag bit 0 at start)
-- If two consecutive stream frames report lost samples, the device sets `p = 2 × (p + 1) − 1`, which doubles the sample period (limited to 65535).
+- If two gaps (frames with lost samples) occur within 4 × `ringSamples` sent samples, the device sets `p = 2 × (p + 1) − 1`, which doubles the sample period (limited to 65535). Losses are reported only by the first frame after a gap (section 8.3), so "two consecutive frames" would never trigger when the ring is larger than one frame.
 - It **never decreases automatically.** The host can set a lower prescaler with command `0x02`.
 - Every change is reported by the "prescaler changed" flag and the prescaler field.
 
@@ -347,6 +347,9 @@ Streaming is new code with new names. The OSM code is deleted, because its struc
 - **TCP:**
   - `X2CscopeComm_IsSendReady()` returns `true` always, and `X2CscopeComm_Flush()` ignores send failures. With push streaming, frames would then be lost silently when the TCP send buffer is full.
   - Fix: return `false` while the TCP stack cannot take a frame (≥ 516 bytes free). Then the ring absorbs the delay, and losses are counted and adapted.
+  - **Limit the queued segments** (`tcp_sndqueuelen() < 2`). Under load the ring then fills and the next frames carry more samples. Without the limit, every frame of 1–2 samples became its own segment; on the T1S board this overran the link and caused retransmission stalls of about 1 s.
+  - **Disable Nagle** (`tcp_nagle_disable()` on accept). The library already sends one segment per frame; with Nagle, small stream frames wait for the host's delayed ACK (up to 200 ms on Windows) and the ring overflows.
+  - Measured on dsPIC33AK512MC510 + LAN865x T1S (10 Mbit/s), 20 kHz `X2Cscope_Update()`, 3 channels (10 B per sample), ring 32: 200 Hz, 2 kHz and 10 kHz lossless; 20 kHz (prescaler 0) 99.4 % of the samples (≈ 200 kB/s), with RAM reads answered during the stream.
   - Call `X2Cscope_HostDisconnected()` from the connection-closed callback.
 - **UART:** no change. The keep-alive timeout handles disconnects.
 - **CAN:** single device only; check that the fragmentation handles back-to-back stream frames.
