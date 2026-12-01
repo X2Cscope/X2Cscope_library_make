@@ -62,7 +62,25 @@ additional framing is needed.
   minimising TCP overhead and preventing Nagle-algorithm delays.
 - **RX:** The TCP server receive callback (`receiveTcpData`) pushes incoming
   bytes into a 256-byte circular buffer. `X2CscopeComm_ReceiveByte()` pops one byte at a
-  time when the library is ready to process it.
+  time when the library is ready to process it. The server acknowledges the data with
+  `tcp_recved()`, so the TCP receive window stays open.
+- **One client at a time:** a new connection closes the previous one.
+
+### Scope streaming
+
+With `X2Cscope_EnableStreaming()` (see `doc/scope_streaming.md`) the device pushes stream frames
+without requests. The example is prepared for it:
+
+- **Back-pressure:** `X2CscopeComm_IsSendReady()` returns `false` while lwIP cannot take a whole
+  frame or already holds `X2CSCOPE_TCP_MAX_QUEUED` (default 2) segments. Samples then wait in the
+  stream ring and the next frame carries more of them.
+- **Nagle disabled** on the connection: one segment is sent per LNet frame; with Nagle, small stream
+  frames would wait for the host's delayed ACK.
+- **`X2Cscope_HostDisconnected()`** is called when the client disconnects, so the stream stops at once.
+
+Measured on dsPIC33AK512MC510 + LAN865x, 20 kHz `X2Cscope_Update()`, 3 channels (10 B per sample):
+lossless up to 10 kHz stream rate, 99.4 % of the samples at 20 kHz (about 200 kB/s).
+Without streaming these changes have no effect: every frame is a response to a request.
 
 ---
 
@@ -195,6 +213,7 @@ int main(void) {
 
     T1S_init();             /* init TC6-lwIP + PLCA        */
     X2Cscope_Init();        /* hooks TCP callbacks, starts server on port 12666 */
+    X2Cscope_EnableStreaming();   /* optional: scope streaming */
 
     while (1) {
         X2Cscope_Communicate();   /* process X2Cscope protocol */
@@ -217,7 +236,7 @@ void SCCP1_TimeoutCallback(void) {
 ## Connecting with pyX2Cscope
 
 [pyX2Cscope](https://github.com/X2Cscope/pyx2cscope) v0.6.0 and later supports
-TCP/IP (Ethernet). Install it with pip (Python 3.10–3.14):
+TCP/IP (Ethernet). Install it with pip (Python 3.10–3.15):
 
 ```
 pip install pyx2cscope
