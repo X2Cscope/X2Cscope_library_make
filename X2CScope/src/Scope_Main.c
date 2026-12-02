@@ -70,6 +70,8 @@ static tBlockFunctions* getBlockFunction(const tBlockFunctions* blockFuncTable, 
 
 /* Scope streaming entry points; NULL unless X2Cscope_EnableStreaming() was called (Scope_Stream.c) */
 const tScopeStreamHooks* volatile ScopeStreamHooks = (const tScopeStreamHooks*)0;
+/* 1 while a stream samples (set by Scope_Stream.c); avoids the indirect call when no stream runs */
+volatile uint8 ScopeStreamRunning = (uint8)0;
 
 #define SOURCE_TYPE_ADDRESS ((uint8)0)
 #define SOURCE_TYPE_CONTROLBLOCK ((uint8)1)
@@ -260,7 +262,7 @@ void Scope_Main_Update(SCOPE_MAIN *pTScope)
 	}
 
 	/* scope streaming samples independently of the offline capture */
-	if (ScopeStreamHooks != (const tScopeStreamHooks*)0)
+	if (ScopeStreamRunning)
 	{
 		ScopeStreamHooks->update();
 	}
