@@ -54,7 +54,19 @@ extern volatile tTableStruct* TableStruct;
 /* Request sizes including the service ID */
 #define STREAM_REQ_SIZE_SHORT     ((uint8)2)    /* stop, status */
 #define STREAM_REQ_SIZE_PRESCALER ((uint8)4)
-#define STREAM_REQ_SIZE_START     ((uint8)12)
+#define STREAM_REQ_SIZE_START     ((uint8)12)   /* without the channel list */
+
+/* Address width of a channel in the start request, as in Get RAM Block */
+#if defined(__ADDRESS_WIDTH_8BIT__)
+#define STREAM_ADDR_BYTES ((uint8)1)
+#elif defined(__ADDRESS_WIDTH_16BIT__)
+#define STREAM_ADDR_BYTES ((uint8)2)
+#elif defined(__ADDRESS_WIDTH_32BIT__)
+#define STREAM_ADDR_BYTES ((uint8)4)
+#else
+#error ADDRESS WIDTH NOT DEFINED
+#endif
+#define STREAM_MAX_CHANNEL_SIZE   ((uint8)8)
 #define STREAM_RESP_SIZE          ((uint8)18)   /* service ID, error ID, 16 data bytes */
 
 /* Start flags */
@@ -68,14 +80,13 @@ extern volatile tTableStruct* TableStruct;
 #define STREAM_FLAG_LOST          ((uint8)0x01)
 #define STREAM_FLAG_PRESCALER     ((uint8)0x02)
 #define STREAM_FLAG_STOPPED       ((uint8)0x04)
-#define STREAM_FLAG_CONFIG        ((uint8)0x08)
+#define STREAM_FLAG_CONFIG        ((uint8)0x08)   /* reserved: not set since the stream has its own channels */
 #define STREAM_FLAG_HOST_LOST     ((uint8)0x10)
 
 #define STREAM_AUTO_WINDOW        ((uint8)4)    /* two gaps within this many ring sizes double the prescaler */
 #define STREAM_MAX_SAMPLE_SIZE    ((uint8)64)
 
 typedef struct {
-	uint8 mask;
 	uint16 prescaler;
 	uint16 ringSamples;
 	uint8 flags;
@@ -84,9 +95,6 @@ typedef struct {
 	uint8 noChannels;
 	uint8* chAddr[MAX_SCOPE_CHANNELS];
 	uint8 chSize[MAX_SCOPE_CHANNELS];
-	uint8 snapCount;
-	void* snapAddr[MAX_SCOPE_CHANNELS];
-	uint8 snapSize[MAX_SCOPE_CHANNELS];
 } tStreamConfig;
 
 typedef struct {
@@ -334,38 +342,57 @@ static void requestPrescaler(uint16 prescaler)
 	s.reportedPrescaler = prescaler;
 }
 
-/* Validate a start request and prepare it in s.pending. Returns the LNet error ID. */
-static uint8 prepareStart(const uint8* d)
+/* Read a channel address in the target's address width (little endian, as in Get RAM Block) */
+static uint8* readAddress(const uint8* p)
+{
+#if defined(__ADDRESS_WIDTH_8BIT__)
+	return (uint8*)((uint8)p[0]);
+#elif defined(__ADDRESS_WIDTH_16BIT__)
+	return (uint8*)((uint16)p[0] + ((uint16)p[1] << 8));
+#else
+	return (uint8*)((uint32)p[0] + ((uint32)p[1] << 8) + ((uint32)p[2] << 16) + ((uint32)p[3] << 24));
+#endif
+}
+
+/* Validate a start request and prepare it in s.pending. Returns the LNet error ID.
+   Request: [SID][0x01][prescaler 2][ring 2][flags][keep-alive 4][n] then n x ([address][size]).
+   The stream channels are independent of the scope channels (section 6.1). */
+static uint8 prepareStart(const uint8* d, uint8 frameSize)
 {
 	SCOPE_MAIN* scope = TableStruct->piScope;
 	tStreamConfig* c = &s.pending;
 	uint32 ringBytes, offline;
-	uint8 i, n = 0;
+	uint8 i, n;
 	uint16 size = 0;
+	const uint8* ch;
 
-	c->mask = d[2];
-	c->prescaler = (uint16)(d[3] + ((uint16)d[4] << 8));
-	c->ringSamples = (uint16)(d[5] + ((uint16)d[6] << 8));
-	c->flags = d[7];
-	c->keepAlive = (uint32)d[8] + ((uint32)d[9] << 8) + ((uint32)d[10] << 16) + ((uint32)d[11] << 24);
-
-	if ((c->mask == 0) || (c->ringSamples == 0) || (scope == (SCOPE_MAIN*)0))
+	if (frameSize < STREAM_REQ_SIZE_START)
 	{
 		return ERRORFormat;
 	}
-	for (i = 0; i < MAX_SCOPE_CHANNELS; i++)
+	c->prescaler = (uint16)(d[2] + ((uint16)d[3] << 8));
+	c->ringSamples = (uint16)(d[4] + ((uint16)d[5] << 8));
+	c->flags = d[6];
+	c->keepAlive = (uint32)d[7] + ((uint32)d[8] << 8) + ((uint32)d[9] << 16) + ((uint32)d[10] << 24);
+	n = d[11];
+
+	if ((n == 0) || (n > MAX_SCOPE_CHANNELS) || (c->ringSamples == 0) || (scope == (SCOPE_MAIN*)0) ||
+	    (frameSize != (uint8)(STREAM_REQ_SIZE_START + n * (STREAM_ADDR_BYTES + 1))))
 	{
-		if (c->mask & (uint8)(1u << i))
+		return ERRORFormat;
+	}
+	ch = &d[STREAM_REQ_SIZE_START];
+	for (i = 0; i < n; i++)
+	{
+		uint8 width = ch[STREAM_ADDR_BYTES];
+		if ((width == 0) || (width > STREAM_MAX_CHANNEL_SIZE))
 		{
-			if (i >= scope->noChannels)
-			{
-				return ERRORFormat;
-			}
-			c->chAddr[n] = (uint8*)scope->channelAddr[i];
-			c->chSize[n] = scope->dataSize[i];
-			size += scope->dataSize[i];
-			n++;
+			return ERRORFormat;
 		}
+		c->chAddr[i] = readAddress(ch);
+		c->chSize[i] = width;
+		size += width;
+		ch += STREAM_ADDR_BYTES + 1;
 	}
 	if ((size == 0) || (size > STREAM_MAX_SAMPLE_SIZE))
 	{
@@ -388,16 +415,10 @@ static uint8 prepareStart(const uint8* d)
 
 	c->noChannels = n;
 	c->sampleSize = (uint8)size;
-	c->snapCount = scope->noChannels;
-	for (i = 0; i < scope->noChannels; i++)
-	{
-		c->snapAddr[i] = scope->channelAddr[i];
-		c->snapSize[i] = scope->dataSize[i];
-	}
 
 	/* the offline capture is idle: it uses the reduced region from now on (§4) */
 	scope->arraySize = offline;
-	scope->maxUsedLength = offline - (offline % scope->dataSizeTotal);
+	scope->maxUsedLength = (scope->dataSizeTotal != 0) ? (offline - (offline % scope->dataSizeTotal)) : 0;
 	return ERRORSuccess;
 }
 
@@ -440,7 +461,7 @@ static void streamControl(tProtocol* protocol)
 			}
 			break;
 		case STREAM_CMD_START:
-			error = (size == STREAM_REQ_SIZE_START) ? prepareStart(d) : ERRORFormat;
+			error = prepareStart(d, size);
 			if (error == ERRORSuccess)
 			{
 				/* a running stream is restarted; the ring is set up when no frame is being sent */
@@ -483,7 +504,7 @@ static void streamControl(tProtocol* protocol)
 	c = s.startPending ? &s.pending : &s.cfg;
 	d[1] = ERRORSuccess;
 	d[2] = running;
-	d[3] = c->mask;
+	d[3] = c->noChannels;
 	put16(&d[4], s.reportedPrescaler);
 	put16(&d[6], c->ringSamples);
 	d[8] = c->sampleSize;
@@ -700,27 +721,6 @@ static uint8 streamIsRunning(void)
 	return (uint8)(ScopeStreamRunning || s.startPending);
 }
 
-/* §5: re-arming with the same channel list keeps the stream; a changed list stops it */
-static void streamAfterSave(const SCOPE_MAIN* scope)
-{
-	uint8 i, same;
-	const tStreamConfig* c = s.startPending ? &s.pending : &s.cfg;
-
-	if (!streamIsRunning())
-	{
-		return;
-	}
-	same = (uint8)(scope->noChannels == c->snapCount);
-	for (i = 0; same && (i < scope->noChannels); i++)
-	{
-		same = (uint8)((scope->channelAddr[i] == c->snapAddr[i]) && (scope->dataSize[i] == c->snapSize[i]));
-	}
-	if (!same)
-	{
-		stopStream(STREAM_FLAG_CONFIG);
-	}
-}
-
 static uint8 streamTxBusy(void)
 {
 	return s.txActive;
@@ -737,7 +737,7 @@ static void streamHostLost(void)
 }
 
 static const tScopeStreamHooks streamHooks = {
-	streamUpdate, streamIsRunning, streamAfterSave, streamTxBusy, streamTx, streamRxFrame, streamHostLost
+	streamUpdate, streamIsRunning, streamTxBusy, streamTx, streamRxFrame, streamHostLost
 };
 
 void X2Cscope_EnableStreaming(void)
