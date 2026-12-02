@@ -72,6 +72,8 @@ static tBlockFunctions* getBlockFunction(const tBlockFunctions* blockFuncTable, 
 const tScopeStreamHooks* volatile ScopeStreamHooks = (const tScopeStreamHooks*)0;
 /* 1 while a stream samples (set by Scope_Stream.c); avoids the indirect call when no stream runs */
 volatile uint8 ScopeStreamRunning = (uint8)0;
+/* update calls until the next stream sample point */
+volatile uint16 ScopeStreamCnt = (uint16)0;
 
 #define SOURCE_TYPE_ADDRESS ((uint8)0)
 #define SOURCE_TYPE_CONTROLBLOCK ((uint8)1)
@@ -264,7 +266,14 @@ void Scope_Main_Update(SCOPE_MAIN *pTScope)
 	/* scope streaming samples independently of the offline capture */
 	if (ScopeStreamRunning)
 	{
-		ScopeStreamHooks->update();
+		if (ScopeStreamCnt == (uint16)0)
+		{
+			ScopeStreamHooks->update();
+		}
+		else
+		{
+			ScopeStreamCnt--;
+		}
 	}
 }
 
@@ -962,6 +971,47 @@ static uint64 getTriggerValue(SCOPE_MAIN *pTScope)
 /* sample offline data and write it into offline array */
 static void sampleData(SCOPE_MAIN *pTScope)
 {
+#if defined(__DATA_WIDTH_8BIT__)
+	/* Locals: stores through a byte pointer may alias the scope structure, so writing through
+	   pTScope members would reload them for every byte. Copies are unrolled per channel width. */
+	uint8* w = (uint8*)pTScope->arrayAddr + pTScope->offlinePtr;
+	void* const* addr = pTScope->channelAddr;
+	const uint8* size = pTScope->dataSize;
+	uint8 n = pTScope->noChannels;
+
+	pTScope->offlinePtr += pTScope->dataSizeTotal;
+	while (n--)
+	{
+		const uint8* src = (const uint8*)*addr++;
+		switch (*size++)
+		{
+			case 4:
+				w[0] = src[0];
+				w[1] = src[1];
+				w[2] = src[2];
+				w[3] = src[3];
+				w += 4;
+				break;
+			case 2:
+				w[0] = src[0];
+				w[1] = src[1];
+				w += 2;
+				break;
+			case 1:
+				*w++ = src[0];
+				break;
+			default:
+			{
+				uint8 j = size[-1];
+				while (j--)
+				{
+					*w++ = *src++;
+				}
+				break;
+			}
+		}
+	}
+#else
 	uint8 i,j;
 
 	i = 0;
@@ -979,6 +1029,7 @@ static void sampleData(SCOPE_MAIN *pTScope)
         i++;
     }
     while(i < pTScope->noChannels);
+#endif
 }
 
 /*

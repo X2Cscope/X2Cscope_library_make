@@ -53,6 +53,10 @@ extern const tScopeStreamHooks* volatile ScopeStreamHooks;
     timeout); Scope_Main_Update() calls the stream update only while it is set (defined in Scope_Main.c). */
 extern volatile uint8 ScopeStreamRunning;
 
+/** X2Cscope_Update() calls until the next stream sample point; counted down by Scope_Main_Update(),
+    set by the stream update at each sample point (defined in Scope_Main.c). */
+extern volatile uint16 ScopeStreamCnt;
+
 /** Registers a service in the LNet service table (X2CScopeWrapper.c) */
 void X2Cscope_AddService(uint8 serviceId, void (*service)(tProtocol* protocol));
 
