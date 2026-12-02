@@ -240,6 +240,15 @@ Example: 3 channels × 4 B at 200 Hz = 2.4 kB/s of samples.
 
 The host checks `rate × streamSampleSize × overhead` against the measured link speed before starting, and leaves room for the offline readout and watch traffic.
 
+### 10.1 Measured (dsPIC33AK512MC510, `X2Cscope_Update()` at 20 kHz, ring 80, watch reads every 100 ms)
+
+| Link | Sample size | Lossless up to | Saturated | Note |
+|---|---|---|---|---|
+| UART 115200 | 6 B | 1 kHz (prescaler 19) | ≈ 1.0–1.3 k samples/s | Automatic prescaler settles at 15–19 after a few hundred lost samples |
+| T1S 10 Mbit/s (TCP) | 8 B | 10 kHz (prescaler 1) | 20 kHz with 99.2–99.4 % | Needs the TCP settings of section 13.3 |
+
+On UART the link is the limit (≈ 11.5 kB/s; 1 kHz × (6 B + frame overhead) is close to it). Every gap matched its lost count, and requests were answered during the stream on both links.
+
 ## 11 Host procedure
 
 1. Detect support (section 2).
