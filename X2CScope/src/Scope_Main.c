@@ -599,11 +599,6 @@ uint8 Scope_Main_Save(SCOPE_MAIN *pTScope, uint8 *ucData, uint8 ucFRMlen)
 	   pTScope->noChannels = ucData[1];
 	   pTScope->state = (tScopeState)ucData[0];
 
-	   /* a changed channel list stops a running stream */
-	   if (ScopeStreamHooks != (const tScopeStreamHooks*)0)
-	   {
-		   ScopeStreamHooks->afterSave(pTScope);
-	   }
 
        return ((uint8)0);
    }

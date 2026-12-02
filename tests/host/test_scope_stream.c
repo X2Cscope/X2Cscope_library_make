@@ -174,12 +174,44 @@ static void saveScope(uint8_t state, unsigned channels)
     transact(d, n);
 }
 
+#define ADDR_BYTES 4u          /* 32-bit address width of the host test target */
+
+/* Start request with explicit channels (address, size); n channels */
+static const tFrame *streamStartChannels(void *const *addr, const uint8_t *size, unsigned n, uint16_t prescaler,
+                                         uint16_t ring, uint8_t flags, uint32_t keepAlive)
+{
+    uint8_t d[12 + 9 * (ADDR_BYTES + 1)];
+    unsigned len = 12;
+    d[0] = SID_STREAM; d[1] = 0x01u;
+    d[2] = (uint8_t)prescaler; d[3] = (uint8_t)(prescaler >> 8);
+    d[4] = (uint8_t)ring; d[5] = (uint8_t)(ring >> 8);
+    d[6] = flags;
+    put32(&d[7], keepAlive);
+    d[11] = (uint8_t)n;
+    for (unsigned i = 0; i < n; i++)
+    {
+        put32(&d[len], (uint32_t)(uintptr_t)addr[i]);
+        d[len + ADDR_BYTES] = size[i];
+        len += ADDR_BYTES + 1;
+    }
+    const tFrame *r = transact(d, len);
+    testTick = 0;
+    return r;
+}
+
+/* Stream the test signals selected by mask: bit 0 tick (4 B), bit 1 half (2 B), bit 2 pattern (1 B) */
 static const tFrame *streamStart(uint8_t mask, uint16_t prescaler, uint16_t ring, uint8_t flags, uint32_t keepAlive)
 {
-    uint8_t d[12] = { SID_STREAM, 0x01u, mask, (uint8_t)prescaler, (uint8_t)(prescaler >> 8),
-                      (uint8_t)ring, (uint8_t)(ring >> 8), flags, 0, 0, 0, 0 };
-    put32(&d[8], keepAlive);
-    const tFrame *r = transact(d, sizeof(d));
+    void *all[3] = { &sig->tick, &sig->half, &sig->pattern };
+    static const uint8_t sizes[3] = { 4u, 2u, 1u };
+    void *addr[3];
+    uint8_t size[3];
+    unsigned n = 0;
+    for (unsigned i = 0; i < 3; i++)
+    {
+        if (mask & (1u << i)) { addr[n] = all[i]; size[n] = sizes[i]; n++; }
+    }
+    const tFrame *r = streamStartChannels(addr, size, n, prescaler, ring, flags, keepAlive);
     testTick = 0;
     return r;
 }
@@ -317,8 +349,18 @@ int main(void)
     resetLog();
     r = streamCommand(0x03u);
     check(isStreamResponse(r, 0u) && r->data[2] == 0u, "status before start", "not stopped");
-    check(isStreamResponse(streamStart(0x00u, 0u, 4u, 0u, 0u), 0x14u), "start, empty mask", "expected 0x14");
-    check(isStreamResponse(streamStart(0x08u, 0u, 4u, 0u, 0u), 0x14u), "start, channel 3 not configured", "expected 0x14");
+    check(isStreamResponse(streamStart(0x00u, 0u, 4u, 0u, 0u), 0x14u), "start, no channel", "expected 0x14");
+    {
+        void *a[9] = { &sig->tick, &sig->tick, &sig->tick, &sig->tick, &sig->tick, &sig->tick, &sig->tick,
+                       &sig->tick, &sig->tick };
+        const uint8_t one[9] = { 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u };
+        const uint8_t zero[1] = { 0u }, nine[1] = { 9u };
+        check(isStreamResponse(streamStartChannels(a, one, 9u, 0u, 4u, 0u, 0u), 0x14u), "start, 9 channels", "expected 0x14");
+        check(isStreamResponse(streamStartChannels(a, zero, 1u, 0u, 4u, 0u, 0u), 0x14u), "start, size 0", "expected 0x14");
+        check(isStreamResponse(streamStartChannels(a, nine, 1u, 0u, 4u, 0u, 0u), 0x14u), "start, size 9", "expected 0x14");
+        uint8_t shortReq[12] = { SID_STREAM, 0x01u, 0, 0, 4, 0, 0, 0, 0, 0, 0, 2u };   /* 2 channels announced, none sent */
+        check(isStreamResponse(transact(shortReq, sizeof(shortReq)), 0x14u), "start, channel list too short", "expected 0x14");
+    }
     check(isStreamResponse(streamStart(0x01u, 0u, 0u, 0u, 0u), 0x14u), "start, ring 0", "expected 0x14");
     check(isStreamResponse(streamStart(0x01u, 0u, 250u, 0u, 0u), 0x15u), "start, ring = whole array", "expected 0x15");
     { const uint8_t bad[] = { SID_STREAM, 0x07u }; check(isStreamResponse(transact(bad, 2), 0x14u), "unknown command", "expected 0x14"); }
@@ -331,7 +373,7 @@ int main(void)
     /* ---- continuous stream: channels tick + pattern (5 B), prescaler 1, the main loop keeps up */
     resetLog();
     r = streamStart(0x05u, 1u, 8u, 0u, 0u);
-    check(isStreamResponse(r, 0u) && r->data[2] == 1u && r->data[3] == 0x05u && r->data[8] == 5u
+    check(isStreamResponse(r, 0u) && r->data[2] == 1u && r->data[3] == 2u && r->data[8] == 5u
           && rd16(&r->data[4]) == 1u && rd16(&r->data[6]) == 8u, "start response", "wrong fields");
     check(isStreamResponse(r, 0u) && rd32(&r->data[9]) == ((SCOPE_SIZE - 40u) & ~3u), "offline region", "expected 960");
     r = loadScope();
@@ -463,14 +505,29 @@ int main(void)
     r = loadScope();
     check(r != 0 && rd32(&r->data[26]) == SCOPE_SIZE, "offline region after stop and save", "not the whole array");
 
-    /* ---- a changed channel list stops the stream */
+    /* ---- the stream channels are independent: other scope channels and an offline capture
+       while streaming do not stop or change the stream */
     resetLog();
     streamStart(0x01u, 0u, 4u, 0u, 0u);
     run(50, 1, -1);
-    saveScope(0u, 2u);
+    saveScope(0u, 2u);                       /* other scope channel list */
     run(50, 1, -1);
+    saveScope(2u, 1u);                       /* offline capture of one channel while streaming */
+    run(300, 1, -1);
+    drain();
     st = checkStream(4u, LAYOUT_TICK);
-    check((st.flagsOr & (FLAG_STOPPED | FLAG_CONFIG)) == (FLAG_STOPPED | FLAG_CONFIG), "changed channels stop", "no final frame with config flag");
+    check(!(st.flagsOr & FLAG_STOPPED) && st.valueErrors == 0u && st.gapErrors == 0u && st.samples >= 390u,
+          "independent of scope channels", "stream stopped or wrong");
+    {
+        /* the offline capture filled its region below the ring with consecutive ticks */
+        unsigned bad = 0, count = 960u / 4u;
+        uint32_t first = rd32((const uint8_t*)&X2CscopeArray[0]);
+        for (unsigned i = 0; i < count; i++) { bad += rd32((const uint8_t*)&X2CscopeArray[4 * i]) != first + i; }
+        r = loadScope();
+        check(bad == 0u && r != 0 && r->data[2] == 0u, "offline capture while streaming", "capture wrong or not finished");
+    }
+    streamCommand(0x00u);
+    run(20, 1, -1);
     saveScope(0u, 3u);
 
     /* ---- keep-alive: no request for 100 ticks stops the stream */

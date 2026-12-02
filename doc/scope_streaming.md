@@ -9,7 +9,7 @@ This is an extension of the X2Cscope LNet profile ([`lnet/x2cscope_lnet_profile.
 
 - **The offline capture and streaming run at the same time:**
   - The **offline capture** (trigger, single shot) works as today, typically on all scope channels at full speed (e.g. prescaler 0, one sample every 50 µs at 20 kHz).
-  - **Streaming** sends a **subset of the same scope channels** (bitmask) continuously at its **own prescaler** (e.g. 1, 2 … 100).
+  - **Streaming** sends **its own channels** (1 to 8 variables, listed in Stream Control start, independent of the scope channels) continuously at its **own prescaler** (e.g. 1, 2 … 100).
 - **`X2CscopeArray` is split:** the offline region is at the start and a small **stream ring** at the end. The ring holds a configurable number of stream samples.
 - **`X2Cscope_Update()` fills both**, each with its own prescaler. The values are sampled at the exact sample time.
 - **The device pushes stream frames** (SYN `0x02`, the value reserved by LNet "for future purposes") as soon as samples are available. The host does not poll.
@@ -43,7 +43,7 @@ This is an extension of the X2Cscope LNet profile ([`lnet/x2cscope_lnet_profile.
 |---|---|
 | Tick | One call of `X2Cscope_Update()` |
 | Tick counter | 32-bit count of ticks since the stream was started |
-| Stream channels | Scope channels selected by the stream bitmask (bit *i* = scope channel *i*) |
+| Stream channels | Variables listed in Stream Control start (address and size), independent of the scope channels |
 | Stream sample | One value of every stream channel, in channel order, native byte order (LSB first on all supported targets) |
 | `streamSampleSize` | Sum of the data sizes of the stream channels (1 … 64 bytes) |
 | Stream prescaler *p* | A stream sample is taken every *p* + 1 ticks |
@@ -79,10 +79,9 @@ X2CscopeArray, scopeSize bytes
 
 ## 5 Stream channels
 
-- The stream channels are a **subset of the current scope channels**, configured as today with Save Parameter (0x12, parameter ID 1), selected by a bitmask in Stream Control.
-- Stream Control start requires the scope channels to be configured: every bit set in the mask must refer to a channel < `noChannels`.
-- **Re-arming keeps the stream running:** a Save Parameter with the **same channel list** (count, and for every channel the address and data size) does not affect the stream. pyX2Cscope re-sends the configuration for every capture.
-- **A changed channel list stops the stream:** the device sends a final stream frame with flags "stopped" and "configuration changed" (section 7). The host restarts the stream if needed.
+- The stream channels are **independent of the scope channels**. Stream Control start lists them: 1 to 8 channels, each with an address and a size (1 to 8 bytes). The device keeps its own copy; the scope channel list (Save Parameter) is not used.
+- Save Parameter does not affect a running stream: the scope can be configured, armed and read with other channels while streaming. The offline capture uses the offline region (section 4).
+- Only source type "address" is supported for stream channels (no control-block sources).
 
 ## 6 Service 0x16 – Stream Control
 
@@ -98,7 +97,7 @@ Service ID: `0x16`
 | Command | Parameters |
 |---|---|
 | `0x00` stop | none |
-| `0x01` start | byte 1: channel mask · bytes 2–3: prescaler (uint16) · bytes 4–5: ring samples (uint16, ≥ 1) · byte 6: flags (bit 0 = automatic prescaler) · bytes 7–10: keep-alive timeout in ticks (uint32, 0 = off; section 8.6) |
+| `0x01` start | bytes 1–2: prescaler (uint16) · bytes 3–4: ring samples (uint16, ≥ 1) · byte 5: flags (bit 0 = automatic prescaler) · bytes 6–9: keep-alive timeout in ticks (uint32, 0 = off; section 8.6) · byte 10: number of channels *n* (1–8) · then *n* times: address (*A* bytes, little endian) and size (1 byte, 1–8). *A* is the address width of the target as in Get RAM Block (1, 2 or 4 bytes; see uc_width in Device Info). The request has 11 + *n* × (*A* + 1) data bytes. |
 | `0x02` set prescaler | bytes 1–2: prescaler (uint16) |
 | `0x03` status | none |
 
@@ -107,7 +106,7 @@ Service ID: `0x16`
 | Data byte | Description |
 |---|---|
 | 0 | Stream state: 0 = stopped, 1 = running |
-| 1 | Channel mask |
+| 1 | Number of stream channels |
 | 2 … 3 | Stream prescaler in effect (uint16) |
 | 4 … 5 | Ring samples (uint16) |
 | 6 | `streamSampleSize` in bytes |
@@ -127,7 +126,7 @@ Service ID: `0x16`
 | Error ID | Meaning |
 |---|---|
 | 0x00 | No error |
-| 0x14 | Format error: unknown command, wrong length, empty mask, mask bit ≥ `noChannels`, ring samples 0 |
+| 0x14 | Format error: unknown command, wrong length (also a channel list that does not match *n*), *n* = 0 or > 8, channel size 0 or > 8, ring samples 0 |
 | 0x15 | Size too large: the ring does not leave room for at least one offline sample |
 | 0x21 | Service not available (firmware without streaming) |
 | 0x24 | **Scope busy:** start while the offline capture is not idle |
@@ -144,7 +143,7 @@ Service ID: `0x16`
 | Data byte | Description |
 |---|---|
 | 0 | Frame type: `0x01` = stream samples |
-| 1 | Flags: bit 0 = samples lost before this frame · bit 1 = prescaler changed · bit 2 = stream stopped (last frame) · bit 3 = stopped because the channel configuration changed · bit 4 = stopped because the host was lost (keep-alive timeout or transport disconnect) |
+| 1 | Flags: bit 0 = samples lost before this frame · bit 1 = prescaler changed · bit 2 = stream stopped (last frame) · bit 3 = reserved (was: channel configuration changed; stream channels are independent now) · bit 4 = stopped because the host was lost (keep-alive timeout or transport disconnect) |
 | 2 … 5 | Tick counter of the first sample in this frame (uint32) |
 | 6 … 7 | Stream prescaler *p* of all samples in this frame (uint16) |
 | 8 … 9 | Samples lost between the previous frame and this one (uint16, saturating) |
@@ -307,12 +306,12 @@ are cheaper, so the average is lower than for a stream that stores every sample.
 ## 11 Host procedure
 
 1. Detect support (section 2).
-2. Configure the scope channels and, if needed, an offline capture with Save Parameter, as today.
+2. If needed, configure an offline capture with Save Parameter, as today (any channels).
 3. Compute the ring size (section 9) and check the bandwidth (section 10).
-4. With the offline capture idle: Stream Control start (mask, prescaler, ring samples, automatic prescaler flag, keep-alive timeout).
+4. With the offline capture idle: Stream Control start (prescaler, ring samples, automatic prescaler flag, keep-alive timeout, channel list).
 5. Send a request at least once per keep-alive timeout; use Stream Control status if there is no other traffic.
 6. **Receive frames by SYN:** `0x02` → stream queue, `0x55` → response to the pending request. Resynchronise on SYN after errors. One outstanding request at a time, as today.
-7. Offline captures (Save Parameter, Load Parameter, Get RAM Block) and watch reads/writes continue normally. Re-arming with the same channels keeps the stream running.
+7. Offline captures (Save Parameter, Load Parameter, Get RAM Block) and watch reads/writes continue normally. Save Parameter, also with other channels, does not affect the stream.
 8. Rebuild the time axis from timestamp, prescaler and *k*; mark gaps from the lost counter.
 9. Stream Control stop; wait for the final frame with the "stopped" flag.
 
@@ -320,23 +319,29 @@ are cheaper, so the average is lower than for a stream that stores every sample.
 
 ### 12.1 Stream Control start
 
-Mask `0x07` (channels 0–2), prescaler 100, 8 ring samples, automatic prescaler on, keep-alive 40000 ticks (2 s at 20 kHz).
+Three 4-byte variables at 0x00004400, 0x00004404 and 0x00004408 (32-bit address width), prescaler 100, 8 ring samples, automatic prescaler on, keep-alive 40000 ticks (2 s at 20 kHz).
 
 Request frame:
 
 | Byte | Value | Description |
 |---|---|---|
 | 0 | 0x55 | SYN |
-| 1 | 0x0C | Data frame size (12) |
+| 1 | 0x1B | Data frame size (27) |
 | 2 | 0x01 | Slave node ID |
 | 3 | 0x16 | Service ID 'Stream Control' |
 | 4 | 0x01 | Command: start |
-| 5 | 0x07 | Channel mask |
-| 6 … 7 | 0x64 0x00 | Prescaler = 100 |
-| 8 … 9 | 0x08 0x00 | Ring samples = 8 |
-| 10 | 0x01 | Flags: automatic prescaler |
-| 11 … 14 | 0x40 0x9C 0x00 0x00 | Keep-alive = 40000 ticks |
-| 15 | 0xC9 | Checksum |
+| 5 … 6 | 0x64 0x00 | Prescaler = 100 |
+| 7 … 8 | 0x08 0x00 | Ring samples = 8 |
+| 9 | 0x01 | Flags: automatic prescaler |
+| 10 … 13 | 0x40 0x9C 0x00 0x00 | Keep-alive = 40000 ticks |
+| 14 | 0x03 | Number of channels = 3 |
+| 15 … 18 | 0x00 0x44 0x00 0x00 | Channel 0 address = 0x00004400 |
+| 19 | 0x04 | Channel 0 size = 4 bytes |
+| 20 … 23 | 0x04 0x44 0x00 0x00 | Channel 1 address = 0x00004404 |
+| 24 | 0x04 | Channel 1 size = 4 bytes |
+| 25 … 28 | 0x08 0x44 0x00 0x00 | Channel 2 address = 0x00004408 |
+| 29 | 0x04 | Channel 2 size = 4 bytes |
+| 30 | 0xB8 | Checksum |
 
 Response frame (stream sample 3 × 4 B = 12 B; ring 96 B; offline region 5000 − 96 = 4904 B):
 
@@ -348,14 +353,14 @@ Response frame (stream sample 3 × 4 B = 12 B; ring 96 B; offline region 5000 �
 | 3 | 0x16 | Service ID 'Stream Control' |
 | 4 | 0x00 | No error |
 | 5 | 0x01 | Stream state: running |
-| 6 | 0x07 | Channel mask |
+| 6 | 0x03 | Number of stream channels |
 | 7 … 8 | 0x64 0x00 | Prescaler = 100 |
 | 9 … 10 | 0x08 0x00 | Ring samples = 8 |
 | 11 | 0x0C | Stream sample size = 12 |
 | 12 … 15 | 0x28 0x13 0x00 0x00 | Offline region = 4904 bytes |
 | 16 | 0x01 | Flags: automatic prescaler |
 | 17 … 20 | 0x40 0x9C 0x00 0x00 | Keep-alive = 40000 ticks |
-| 21 | 0x16 | Checksum |
+| 21 | 0x12 | Checksum |
 
 ### 12.2 Stream frame
 
@@ -391,7 +396,7 @@ Streaming is new code with new names. The OSM code is deleted, because its struc
 |---|---|
 | `LNet_OnlineScope()` (`LNet.c`) | TX scheduler in `communicate()` that sends stream frames from the ring, e.g. `LNet_SendStreamFrame()` |
 | Scope states 4, 5, 6 in `Scope_Main_Update()` | Stream sampling in `Scope_Main_Update()`, independent of the offline state, e.g. `Scope_Stream_Update()` |
-| `SCOPE_MAIN.timestamp` (16-bit), `txFrameSize` | Stream fields: mask, prescaler, counters, ring indices, 32-bit tick counter, epoch |
+| `SCOPE_MAIN.timestamp` (16-bit), `txFrameSize` | Stream fields: channel list, prescaler, counters, ring indices, 32-bit tick counter, epoch |
 | `getTxFifoFree` in `tInterface`, `SerialGeneric.c` stub | – (not needed) |
 | `SV_ID_SVOSMCONTROL` (0x1A) | `SV_ID_STREAMCONTROL` (0x16) |
 

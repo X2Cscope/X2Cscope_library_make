@@ -39,7 +39,6 @@
 typedef struct {
 	void  (*update)(void);                          /**< every X2Cscope_Update() (interrupt context) */
 	uint8 (*isRunning)(void);                       /**< 1 if a stream is running or about to start */
-	void  (*afterSave)(const SCOPE_MAIN* scope);    /**< scope configured with Save Parameter */
 	uint8 (*txBusy)(void);                          /**< 1 while a stream frame is being sent */
 	void  (*tx)(tInterface* hwInterface, uint8 node); /**< continue or start a stream frame */
 	void  (*rxFrame)(void);                         /**< a valid frame was received (keep-alive) */
