@@ -96,7 +96,6 @@ typedef struct {
 	uint8* ringEnd;
 
 	/* written by the main loop, read by the interrupt */
-	volatile uint8 running;           /* the interrupt also clears it on a keep-alive timeout */
 	volatile uint16 rCount;           /* samples sent (free-running) */
 	volatile uint8 adoptedSeq;        /* last epoch the main loop has taken over */
 	volatile uint16 pendingPrescaler;
@@ -152,21 +151,48 @@ static tStream s;
 
 /* ------------------------------------------------------------------ interrupt context */
 
+/* Copy one sample into the ring. Kept in local variables: stores through a byte pointer may alias
+   any object, so writing via s.wPtr would make the compiler reload the configuration for every byte.
+   Copies are unrolled per channel width; the ring may be unaligned, so they stay byte-wise. */
 static void storeSample(void)
 {
-	uint8 i, j;
-	for (i = 0; i < s.cfg.noChannels; i++)
+	uint8* w = s.wPtr;
+	uint8* const* addr = s.cfg.chAddr;
+	const uint8* size = s.cfg.chSize;
+	uint8 n = s.cfg.noChannels;
+
+	while (n--)
 	{
-		const uint8* src = s.cfg.chAddr[i];
-		for (j = 0; j < s.cfg.chSize[i]; j++)
+		const uint8* src = *addr++;
+		switch (*size++)
 		{
-			*s.wPtr++ = src[j];
+			case 4:
+				w[0] = src[0];
+				w[1] = src[1];
+				w[2] = src[2];
+				w[3] = src[3];
+				w += 4;
+				break;
+			case 2:
+				w[0] = src[0];
+				w[1] = src[1];
+				w += 2;
+				break;
+			case 1:
+				*w++ = src[0];
+				break;
+			default:
+			{
+				uint8 j = size[-1];
+				while (j--)
+				{
+					*w++ = *src++;
+				}
+				break;
+			}
 		}
 	}
-	if (s.wPtr >= s.ringEnd)
-	{
-		s.wPtr = s.ring;
-	}
+	s.wPtr = (w >= s.ringEnd) ? s.ring : w;
 }
 
 static void streamUpdate(void)
@@ -175,7 +201,7 @@ static void streamUpdate(void)
 	uint8 newEpoch = 0;
 	uint8 store = 1;
 
-	if (!s.running)
+	if (!ScopeStreamRunning)
 	{
 		return;
 	}
@@ -190,7 +216,7 @@ static void streamUpdate(void)
 		}
 		else if (++s.idleTicks >= s.cfg.keepAlive)
 		{
-			s.running = 0;
+			ScopeStreamRunning = 0;
 			s.isrStopReason = STREAM_FLAG_HOST_LOST;
 			return;
 		}
@@ -253,8 +279,8 @@ static void streamUpdate(void)
 
 static void stopStream(uint8 reason)
 {
-	uint8 wasActive = s.running || s.startPending;
-	s.running = 0;
+	uint8 wasActive = ScopeStreamRunning || s.startPending;
+	ScopeStreamRunning = 0;
 	s.startPending = 0;
 	if (wasActive)
 	{
@@ -297,7 +323,7 @@ static void applyStart(void)
 	s.rxSeen = s.rxCount;
 	s.isrStopReason = 0;
 	s.startPending = 0;
-	s.running = 1;                      /* last: the interrupt starts sampling */
+	ScopeStreamRunning = 1;                      /* last: the interrupt starts sampling */
 }
 
 static void requestPrescaler(uint16 prescaler)
@@ -417,7 +443,7 @@ static void streamControl(tProtocol* protocol)
 			if (error == ERRORSuccess)
 			{
 				/* a running stream is restarted; the ring is set up when no frame is being sent */
-				s.running = 0;
+				ScopeStreamRunning = 0;
 				s.reportedPrescaler = s.pending.prescaler;
 				s.startPending = 1;
 			}
@@ -452,7 +478,7 @@ static void streamControl(tProtocol* protocol)
 		return;
 	}
 
-	running = (uint8)(s.running || s.startPending);
+	running = (uint8)(ScopeStreamRunning || s.startPending);
 	c = s.startPending ? &s.pending : &s.cfg;
 	d[1] = ERRORSuccess;
 	d[2] = running;
@@ -501,7 +527,7 @@ static void beginFrame(uint8 node)
 		{
 			applyStart();
 		}
-		if (!s.running)
+		if (!ScopeStreamRunning)
 		{
 			return;
 		}
@@ -670,7 +696,7 @@ static void streamTx(tInterface* hw, uint8 node)
 
 static uint8 streamIsRunning(void)
 {
-	return (uint8)(s.running || s.startPending);
+	return (uint8)(ScopeStreamRunning || s.startPending);
 }
 
 /* §5: re-arming with the same channel list keeps the stream; a changed list stops it */

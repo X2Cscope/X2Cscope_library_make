@@ -49,6 +49,10 @@ typedef struct {
 /** NULL unless X2Cscope_EnableStreaming() was called (defined in Scope_Main.c) */
 extern const tScopeStreamHooks* volatile ScopeStreamHooks;
 
+/** 1 while a stream samples. Written by Scope_Stream.c (the interrupt clears it on a keep-alive
+    timeout); Scope_Main_Update() calls the stream update only while it is set (defined in Scope_Main.c). */
+extern volatile uint8 ScopeStreamRunning;
+
 /** Registers a service in the LNet service table (X2CScopeWrapper.c) */
 void X2Cscope_AddService(uint8 serviceId, void (*service)(tProtocol* protocol));
 

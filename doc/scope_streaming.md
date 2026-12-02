@@ -247,6 +247,17 @@ The host checks `rate × streamSampleSize × overhead` against the measured link
 | UART 115200 | 6 B | 1 kHz (prescaler 19) | ≈ 1.0–1.3 k samples/s | Automatic prescaler settles at 15–19 after a few hundred lost samples |
 | T1S 10 Mbit/s (TCP) | 8 B | 10 kHz (prescaler 1) | 20 kHz with 99.2–99.4 % | Needs the TCP settings of section 13.3 |
 
+**Footprint and CPU time** (same board, XC-DSC v3.31 `-O2`, linked application):
+
+| | Flash | RAM | `X2Cscope_Update()` |
+|---|---|---|---|
+| Without `X2Cscope_EnableStreaming()` | – | – | 0.46 µs |
+| Enabled, no stream running | +3.7 KB | +320 B | 0.47 µs |
+| Call that stores a sample, 3 channels (8 B) | | | ≈ 2.3 µs |
+| Call that stores a sample, 8 channels (26 B) | | | ≈ 3.3 µs |
+
+At 20 kHz with every call storing 3 channels, streaming costs ≈ 1.7 µs per 50 µs (≈ 3 % CPU). Calls that do not store a sample (prescaler, drop mode) cost ≈ 0.5 µs extra.
+
 On UART the link is the limit (≈ 11.5 kB/s; 1 kHz × (6 B + frame overhead) is close to it). Every gap matched its lost count, and requests were answered during the stream on both links.
 
 ## 11 Host procedure
