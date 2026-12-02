@@ -114,8 +114,8 @@ typedef struct {
 
 	/* interrupt only */
 	uint16 prescaler;
-	uint16 cnt;
-	uint32 tick;
+	uint32 tick;                      /* update tick of this sample point */
+	uint32 period;                    /* update ticks since the previous sample point */
 	uint8 dropMode;
 	uint8* wPtr;
 	uint8 appliedSeq;
@@ -195,6 +195,8 @@ static void storeSample(void)
 	s.wPtr = (w >= s.ringEnd) ? s.ring : w;
 }
 
+/* Called by Scope_Main_Update() only at a sample point: it counts ScopeStreamCnt down on the other
+   X2Cscope_Update() calls, so calls between sample points cost one decrement. */
 static void streamUpdate(void)
 {
 	uint16 used;
@@ -214,7 +216,7 @@ static void streamUpdate(void)
 			s.rxSeen = s.rxCount;
 			s.idleTicks = 0;
 		}
-		else if (++s.idleTicks >= s.cfg.keepAlive)
+		else if ((s.idleTicks += s.period) >= s.cfg.keepAlive)
 		{
 			ScopeStreamRunning = 0;
 			s.isrStopReason = STREAM_FLAG_HOST_LOST;
@@ -222,57 +224,55 @@ static void streamUpdate(void)
 		}
 	}
 
-	if (s.cnt++ >= s.prescaler)
+	/* a new prescaler starts a new epoch; only one epoch may wait for the main loop */
+	if ((s.pendingSeq != s.appliedSeq) && (s.adoptedSeq == s.epSeq))
 	{
-		s.cnt = 0;
+		s.appliedSeq = s.pendingSeq;
+		s.prescaler = s.pendingPrescaler;
+		newEpoch = 1;
+	}
 
-		/* a new prescaler starts a new epoch; only one epoch may wait for the main loop */
-		if ((s.pendingSeq != s.appliedSeq) && (s.adoptedSeq == s.epSeq))
+	used = (uint16)(s.wCount - s.rCount);
+	if (s.dropMode)
+	{
+		/* drop until the ring is empty (§8.3), so the gap is at a frame boundary */
+		if ((used == 0) && (s.adoptedSeq == s.epSeq))
 		{
-			s.appliedSeq = s.pendingSeq;
-			s.prescaler = s.pendingPrescaler;
+			s.dropMode = 0;
 			newEpoch = 1;
-		}
-
-		used = (uint16)(s.wCount - s.rCount);
-		if (s.dropMode)
-		{
-			/* drop until the ring is empty (§8.3), so the gap is at a frame boundary */
-			if ((used == 0) && (s.adoptedSeq == s.epSeq))
-			{
-				s.dropMode = 0;
-				newEpoch = 1;
-			}
-			else
-			{
-				store = 0;
-			}
-		}
-		else if (used >= s.cfg.ringSamples)
-		{
-			s.dropMode = 1;
-			store = 0;
-		}
-
-		if (store)
-		{
-			if (newEpoch)
-			{
-				s.epTick = s.tick;
-				s.epPrescaler = s.prescaler;
-				s.epStart = s.wCount;
-				s.epLost = s.lost;
-				s.epSeq++;
-			}
-			storeSample();
-			s.wCount++;
 		}
 		else
 		{
-			s.lost++;
+			store = 0;
 		}
 	}
-	s.tick++;
+	else if (used >= s.cfg.ringSamples)
+	{
+		s.dropMode = 1;
+		store = 0;
+	}
+
+	if (store)
+	{
+		if (newEpoch)
+		{
+			s.epTick = s.tick;
+			s.epPrescaler = s.prescaler;
+			s.epStart = s.wCount;
+			s.epLost = s.lost;
+			s.epSeq++;
+		}
+		storeSample();
+		s.wCount++;
+	}
+	else
+	{
+		s.lost++;
+	}
+	/* next sample point */
+	s.period = (uint32)s.prescaler + 1u;
+	s.tick += s.period;
+	ScopeStreamCnt = s.prescaler;
 }
 
 /* ------------------------------------------------------------------ main loop: configuration */
@@ -304,7 +304,8 @@ static void applyStart(void)
 	s.lostReported = 0;
 	s.tick = 0;
 	s.prescaler = s.cfg.prescaler;
-	s.cnt = s.cfg.prescaler;            /* first sample at the first tick */
+	s.period = 1u;
+	ScopeStreamCnt = 0;                 /* first sample at the first tick */
 	s.dropMode = 0;
 	s.appliedSeq = s.pendingSeq;
 	s.epTick = 0;

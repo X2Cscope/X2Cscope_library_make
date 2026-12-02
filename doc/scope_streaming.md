@@ -247,16 +247,17 @@ The host checks `rate × streamSampleSize × overhead` against the measured link
 | UART 115200 | 6 B | 1 kHz (prescaler 19) | ≈ 1.0–1.3 k samples/s | Automatic prescaler settles at 15–19 after a few hundred lost samples |
 | T1S 10 Mbit/s (TCP) | 8 B | 10 kHz (prescaler 1) | 20 kHz with 99.2–99.4 % | Needs the TCP settings of section 13.3 |
 
-**Footprint and CPU time** (same board, XC-DSC v3.31 `-O2`, linked application):
+**Footprint and CPU time** (same board, XC-DSC v3.31 `-O2`, linked application, time of one `X2Cscope_Update()` call):
 
-| | Flash | RAM | `X2Cscope_Update()` |
+| | Flash | RAM | Time |
 |---|---|---|---|
-| Without `X2Cscope_EnableStreaming()` | – | – | 0.46 µs |
-| Enabled, no stream running | +3.7 KB | +320 B | 0.47 µs |
-| Call that stores a sample, 3 channels (8 B) | | | ≈ 2.3 µs |
-| Call that stores a sample, 8 channels (26 B) | | | ≈ 3.3 µs |
+| Without `X2Cscope_EnableStreaming()`, scope idle | – | – | 0.5 µs |
+| Enabled, no stream running | +3.7 KB | +320 B | 0.5 µs |
+| Stream running, call between sample points | | | +≈ 0.1 µs |
+| Stream sample point, 3 channels (8 B) / 8 channels (26 B) | | | ≈ 2.5 µs / ≈ 3.4 µs |
+| For comparison: offline capture storing 3 / 8 channels | | | ≈ 1.6 µs / ≈ 2.6 µs |
 
-At 20 kHz with every call storing 3 channels, streaming costs ≈ 1.7 µs per 50 µs (≈ 3 % CPU). Calls that do not store a sample (prescaler, drop mode) cost ≈ 0.5 µs extra.
+Scope_Main_Update() counts the stream prescaler down itself; the stream module (keep-alive, drop mode, epochs, copy) runs only at sample points. A 2 kHz stream of 3 channels costs ≈ 0.3 µs per 50 µs (< 1 % CPU); a stream that samples every call at 20 kHz ≈ 2 µs (≈ 4 %).
 
 On UART the link is the limit (≈ 11.5 kB/s; 1 kHz × (6 B + frame overhead) is close to it). Every gap matched its lost count, and requests were answered during the stream on both links.
 

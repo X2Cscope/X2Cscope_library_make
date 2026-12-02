@@ -279,6 +279,25 @@ int main(void)
 #endif
     const tFrame *r;
 
+    /* offline capture (state 2, sampling without trigger) stores consecutive samples of all channels */
+    saveScope(2u, 3u);
+    testTick = 0;
+    run(200, 1, -1);
+    {
+        const unsigned dataset = 7u, count = SCOPE_SIZE / dataset;
+        unsigned bad = 0;
+        uint32_t first = rd32((const uint8_t*)&X2CscopeArray[0]);
+        for (unsigned i = 0; i < count; i++)
+        {
+            const uint8_t* d = (const uint8_t*)&X2CscopeArray[i * dataset];
+            uint32_t tick = first + i;
+            bad += rd32(d) != tick;
+            bad += rd16(&d[4]) != (uint16_t)(tick * 3u);
+            bad += d[6] != ((tick & 1u) ? 0x55u : 0x02u);
+        }
+        check(bad == 0u, "offline capture values", "wrong sample values in the scope buffer");
+    }
+
     saveScope(0u, 3u);                       /* channels configured, offline capture idle */
     r = loadScope();
     check(r != 0 && r->size >= 31u && rd32(&r->data[26]) == SCOPE_SIZE, "array size without stream", "not the whole array");
