@@ -247,19 +247,62 @@ The host checks `rate × streamSampleSize × overhead` against the measured link
 | UART 115200 | 6 B | 1 kHz (prescaler 19) | ≈ 1.0–1.3 k samples/s | Automatic prescaler settles at 15–19 after a few hundred lost samples |
 | T1S 10 Mbit/s (TCP) | 8 B | 10 kHz (prescaler 1) | 20 kHz with 99.2–99.4 % | Needs the TCP settings of section 13.3 |
 
-**Footprint and CPU time** (same board, XC-DSC v3.31 `-O2`, linked application, time of one `X2Cscope_Update()` call):
-
-| | Flash | RAM | Time |
-|---|---|---|---|
-| Without `X2Cscope_EnableStreaming()`, scope idle | – | – | 0.5 µs |
-| Enabled, no stream running | +3.7 KB | +320 B | 0.5 µs |
-| Stream running, call between sample points | | | +≈ 0.1 µs |
-| Stream sample point, 3 channels (8 B) / 8 channels (26 B) | | | ≈ 2.5 µs / ≈ 3.4 µs |
-| For comparison: offline capture storing 3 / 8 channels | | | ≈ 1.6 µs / ≈ 2.6 µs |
-
-Scope_Main_Update() counts the stream prescaler down itself; the stream module (keep-alive, drop mode, epochs, copy) runs only at sample points. A 2 kHz stream of 3 channels costs ≈ 0.3 µs per 50 µs (< 1 % CPU); a stream that samples every call at 20 kHz ≈ 2 µs (≈ 4 %).
-
 On UART the link is the limit (≈ 11.5 kB/s; 1 kHz × (6 B + frame overhead) is close to it). Every gap matched its lost count, and requests were answered during the stream on both links.
+
+### 10.2 Footprint and CPU time
+
+Measured on dsPIC33AK512MC510 (200 MHz), T1S reference application, X2Cscope library built with XC-DSC v3.31
+`-O2`, `X2Cscope_Update()` in the 20 kHz FOC interrupt. Two builds of the same application: with and without
+`X2Cscope_EnableStreaming()`.
+
+**Memory** (linked application):
+
+| Build | Program memory | Data memory |
+|---|---|---|
+| Without `X2Cscope_EnableStreaming()` | 125,684 B (23 %) | 31,448 B (47 %) |
+| With `X2Cscope_EnableStreaming()` | 129,380 B (24 %) | 31,768 B (48 %) |
+| Streaming | +3,696 B | +320 B |
+
+Without the call, the streaming code is not linked. The 320 B are the stream state; the stream ring itself is
+part of the scope array (section 4) and uses no extra RAM.
+
+**Time of one `X2Cscope_Update()` call** (motor stopped, FOC interrupt ≈ 2.6 µs). Average and maximum over
+3 s (≈ 60,000 calls), measured with SCCP1 (40 ns resolution) around the call, timer overhead subtracted. The
+maximum is the call that stores a sample.
+
+| Case | Without streaming: avg / max | With streaming: avg / max |
+|---|---|---|
+| Scope idle, no stream | 0.43 / 0.56 µs | 0.51 / 0.60 µs |
+| Offline capture, 3 channels (8 B) | – / 1.60 µs | – / 1.68 µs |
+| Offline capture, 8 channels (26 B) | – / 2.52 µs | – / 2.56 µs |
+| Stream 3 channels (8 B), 200 Hz | | 0.65 / 2.44 µs |
+| Stream 3 channels, 2 kHz | | 0.84 / 2.52 µs |
+| Stream 3 channels, 20 kHz (every call) | | 2.27 / 2.52 µs |
+| Stream 8 channels (26 B), 200 Hz | | 0.66 / 3.36 µs |
+| Stream 8 channels, 2 kHz | | 0.93 / 3.40 µs |
+| Stream 8 channels, 20 kHz ¹ | | 2.07 / 3.44 µs |
+
+¹ The link cannot carry 8 channels at 20 kHz (≈ 60 % of the samples are dropped in drop mode); dropped calls
+are cheaper, so the average is lower than for a stream that stores every sample.
+
+- A call between two stream sample points costs about the same as an idle call: `Scope_Main_Update()` only
+  counts the prescaler down. The stream module (keep-alive, drop mode, epochs, copy) runs at sample points.
+- CPU share of streaming at 20 kHz `X2Cscope_Update()` (50 µs period), compared with the build without
+  streaming: 3 channels at 2 kHz ≈ 0.4 µs per period (< 1 %), 3 channels at 20 kHz ≈ 1.8 µs (≈ 4 %).
+- With streaming enabled but no stream running, an idle call took 0.51 µs instead of 0.43 µs. The code
+  difference is one flag test; the rest is probably code layout (flash wait states).
+- With the motor running (FOC interrupt ≈ 14.5 µs, 600 rpm) the stream sample point took the same time
+  (3 channels 2.48 µs, 8 channels 3.40 µs; 3 channels at 2 kHz 0.86 µs average).
+
+**Main loop** (`X2Cscope_Communicate()` sends the stream frames there; iterations per second, motor stopped):
+
+| Case | Main loop |
+|---|---|
+| Without streaming | 17,700–17,900 /s |
+| With streaming, no stream | 17,500 /s |
+| Stream 3 channels: 200 Hz / 2 kHz / 20 kHz | 17,200 / 15,300 / 13,800 /s |
+| Stream 8 channels: 200 Hz / 2 kHz / 20 kHz | 17,300 / 15,000 / 13,400 /s |
+
 
 ## 11 Host procedure
 
