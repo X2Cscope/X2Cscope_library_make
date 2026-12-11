@@ -10,12 +10,12 @@
     3. Checks that the archive of every *.mk file (plus the combined PIC24/dsPIC33 archive) exists in
        dist/ and contains objects.
     4. Zips these archives and the tracked files of interface/ into
-       dist/libx2cscope<major>-elf_<tag>.zip (e.g. libx2cscope3-elf_v3_2.zip).
+       dist/libx2cscope<major>-elf_<tag>.zip (e.g. libx2cscope3-elf_v3_2.zip, libx2cscope3-elf_v3_3-rc1.zip).
 
     Upload the zip to the GitHub release page by hand.
 
 .PARAMETER Tag
-    Release tag, e.g. v3.3.
+    Release tag, e.g. v3.3, or a release candidate, e.g. v3.3-rc1 (published as a GitHub pre-release).
 
 .PARAMETER SkipBuild
     Package the archives that are in dist/ without rebuilding them.
@@ -25,7 +25,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidatePattern('^v\d+\.\d+(\.\d+)?$')]
+    [ValidatePattern('^v\d+\.\d+(\.\d+)?(-rc\d+)?$')]
     [string]$Tag,
 
     [switch]$SkipBuild
