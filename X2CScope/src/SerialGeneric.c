@@ -46,7 +46,6 @@ static void  sendSerial(tSerial* serialP, uint8 data);
 static uint8 receiveSerial(tSerial* serialP);
 static bool  isReceiveDataAvailable(tSerial* serialP);
 static bool  isSendReady(tSerial* serialP);
-static uint8 getTxFifoFree(tSerial* serialP);
 static void  flush(tSerial* serialP);
 
 
@@ -56,7 +55,6 @@ void initSerialGeneric(tSerial* serialP)
     serialP->receive = (uint8 (*)(tInterface*))receiveSerial;
     serialP->isReceiveDataAvailable = (bool (*)(tInterface*))isReceiveDataAvailable;
     serialP->isSendReady = (bool (*)(tInterface*))isSendReady;
-    serialP->getTxFifoFree = (uint8 (*)(tInterface*))getTxFifoFree;
     serialP->flush = (void (*)(tInterface*))flush;
 }
 
@@ -85,10 +83,6 @@ static bool isSendReady(tSerial* serialP)
     return false;
 }
 
-static uint8 getTxFifoFree(tSerial* serialP)
-{
-    return ((uint8)0);
-}
 
 static void flush(tSerial* serialP)
 {

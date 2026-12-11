@@ -47,7 +47,6 @@ typedef struct {
 	uint8 (*receive)(tInterface*);
 	bool  (*isReceiveDataAvailable)(tInterface*);
 	bool  (*isSendReady)(tInterface*);
-	uint8 (*getTxFifoFree)(tInterface*);
 	void  (*flush)(tInterface*);
 } tSerial;
 

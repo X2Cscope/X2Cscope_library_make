@@ -66,5 +66,6 @@ void Scope_Main_Init(SCOPE_MAIN *pTScope,void *scopeArray, uint16 scope_size);
 uint8 Scope_Main_Load(SCOPE_MAIN *pTScope,uint8 *ucData);
 uint8 Scope_Main_Save(SCOPE_MAIN *pTScope,uint8 *ucData, uint8 ucFRMlen);
 void* Scope_Main_GetAddress(const SCOPE_MAIN* block, uint16 elementId);
+void Scope_Main_Sample(SCOPE_MAIN *pTScope);
 
 #endif

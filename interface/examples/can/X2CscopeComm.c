@@ -192,7 +192,10 @@ void X2CscopeComm_Communicate(void)
     CAN_MSG_OBJ rx_msg;
     uint8_t i;
 
-    while (CAN1_ReceivedMessageCountGet() != 0u)
+    /* move CAN frames into the ring only while a whole frame fits; the others stay in the hardware
+       FIFO until the library has read more bytes (e.g. while a response or stream frame is sent) */
+    while ((CAN1_ReceivedMessageCountGet() != 0u) &&
+           ((uint8_t)(RING_SZ - (uint8_t)(rx_head - rx_tail)) >= CAN_MAX_DLC))
     {
         if ((bool)CAN1_Receive(&rx_msg))
         {

@@ -137,6 +137,24 @@ bool    X2CscopeComm_IsSendReady(void);
  */
 void X2Cscope_InitialiseEx(const X2Cscope_Config_t* config);
 
+/**
+ * @brief Enable scope streaming (Stream Control service 0x16).
+ *
+ * Called from X2Cscope_Init() when X2CSCOPE_STREAMING is 1 (X2Cscope.c); the
+ * application does not call it. Without the call the streaming code is not linked.
+ */
+void X2Cscope_EnableStreaming(void);
+
+/**
+ * @brief Optional, for transports with a connection (TCP/IP): call it when the
+ * host connection is closed, and a running stream stops at once.
+ *
+ * Without it the stream stops after the keep-alive timeout set by the host
+ * (2 s in pyX2Cscope). UART and CAN have no connection and do not need it.
+ * Does nothing if streaming is not enabled; it does not link the streaming code.
+ */
+void X2Cscope_HostDisconnected(void);
+
 /* ---- Optional application hooks -----------------------------------------
  * The X2Cscope library contains a default for each of these functions.
  * To replace a default, implement the function in X2CscopeComm.c with exactly

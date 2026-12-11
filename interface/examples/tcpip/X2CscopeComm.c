@@ -38,8 +38,13 @@
  * calls to your own lwIP TCP server wrapper if different.
  * -------------------------------------------------------------------------- */
 #include "lwip/tcp_server.h"    /* adjust path to your TCP server driver    */
+#include "lwip/tcp.h"
 
 #define X2CSCOPE_TCP_PORT  (12666U)     /* port the device listens on       */
+/* Scope streaming: TCP segments queued before X2CscopeComm_IsSendReady() reports "not ready" */
+#ifndef X2CSCOPE_TCP_MAX_QUEUED
+#define X2CSCOPE_TCP_MAX_QUEUED  (2U)
+#endif
 /* -------------------------------------------------------------------------- */
 
 /* -------------------------------------------------------------------------
@@ -73,9 +78,10 @@ static uint16_t tx_head = 0u;
 static void receiveTcpData(void *cfg, const uint8_t *data, uint16_t len);
 
 static TCP_Server x2cscope_tcp_server = {
-    .pcb     = NULL,
-    .port    = X2CSCOPE_TCP_PORT,
-    .recv_fn = receiveTcpData
+    .port       = X2CSCOPE_TCP_PORT,
+    .listen_pcb = NULL,
+    .conn_pcb   = NULL,
+    .recv_fn    = receiveTcpData
 };
 
 /* -------------------------------------------------------------------------
@@ -136,12 +142,27 @@ bool X2CscopeComm_IsByteAvailable(void)
 }
 
 /**
- * @brief TCP is always ready from the firmware side — TX is buffered.
- * @return true always.
+ * @brief Back-pressure: ready for the next LNet frame only if lwIP can take it.
+ *
+ * Needed for scope streaming (doc/scope_streaming.md §13.3): the device pushes stream frames as fast
+ * as this function allows. While it returns false, stream samples wait in the X2Cscope ring instead
+ * of being dropped by a failing tcp_write(). At most X2CSCOPE_TCP_MAX_QUEUED segments are queued,
+ * so under load the ring fills and the next frames carry more samples (fewer, larger segments).
+ * Measured on dsPIC33AK + 10BASE-T1S: without the limit, 1-2 sample segments overran the link.
+ * Without streaming, every frame is a response to a request and this is always true.
  */
 bool X2CscopeComm_IsSendReady(void)
 {
-    return true;
+    struct tcp_pcb *pcb = x2cscope_tcp_server.conn_pcb;
+    if (pcb == NULL)
+    {
+        return true;              /* no client: X2CscopeComm_Flush() drops the frame */
+    }
+    if (tx_head != 0u)
+    {
+        return tx_head < TCP_TX_BUFSIZE;   /* inside a frame: space was checked at its start */
+    }
+    return (tcp_sndbuf(pcb) >= TCP_TX_BUFSIZE) && (tcp_sndqueuelen(pcb) < X2CSCOPE_TCP_MAX_QUEUED);
 }
 
 /**

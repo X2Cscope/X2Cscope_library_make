@@ -165,7 +165,6 @@ struct tInterface {
 	uint8 (*receive)(tInterface* hwInterface);
 	bool  (*isReceiveDataAvailable)(tInterface* hwInterface);
 	bool  (*isSendReady)(tInterface* hwInterface);
-	uint8 (*getTxFifoFree)(tInterface* hwInterface);
 	void  (*flush)(tInterface* hwInterface);
 };
 
@@ -184,10 +183,15 @@ struct tProtocol {
 	tInterface* hwInterface;
 };
 
+/** Result of a block save function (pFSave) while a stream uses the scope channels; Save Parameter
+    answers it with ERRORScopeBusy (scope streaming, doc/scope_streaming.md §5). Other results != 0
+    are format errors. */
+#define SCOPE_SAVE_STREAM_BUSY ((uint8)2)
+
 /** Scope states */
 typedef enum {
-	SCOPE_IDLE=0, SCOPE_WAITTRG_OFFLINE=1, SCOPE_SAMPLE_OFFLINE=2, SCOPE_SAMPLE_ONLINE=4, \
-	SCOPE_WAITTRGPOS_ONLINE=5, SCOPE_WAITTRGNEG_ONLINE=6, SCOPE_TRG_SAMPLE_OFFLINE=7, \
+	/* 3-6 are reserved (4-6 were the removed online scope mode) */
+	SCOPE_IDLE=0, SCOPE_WAITTRG_OFFLINE=1, SCOPE_SAMPLE_OFFLINE=2, SCOPE_TRG_SAMPLE_OFFLINE=7, \
 	SCOPE_WAIT_TRG_NEG_DELAY=8
 } tScopeState;
 
@@ -213,8 +217,6 @@ typedef struct {
 	uint8 noChannels;						/** Number of selected channels */
 	uint16 stf;								/** Sample time factor */
 	uint16 stfCnt;							/** Sample time factor counter */
-	uint16 timestamp;						/** Time stamp (only used in OSM) */
-	uint8 txFrameSize;						/** OSM frame size (only used in OSM) */
 	int32 trgDelay;							/** Trigger delay in offline array steps */
 	int32 trgEventPos;	 					/** Trigger event position (offline array index) */
 	uint8 trgCountReached;					/** Indicates if minimum amount of pre/post trigger values have been sampled */

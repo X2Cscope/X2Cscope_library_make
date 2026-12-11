@@ -62,8 +62,8 @@
 #define SV_ID_SVSAVEEE        ((uint8)0x10)
 #define SV_ID_SVLOADPARAM     ((uint8)0x11)
 #define SV_ID_SVSAVEPARAM     ((uint8)0x12)
+#define SV_ID_STREAMCONTROL   ((uint8)0x16) /* scope streaming extension, X2Cscope_EnableStreaming() */
 #define SV_ID_SVREBOOT        ((uint8)0x19)
-#define SV_ID_SVOSMCONTROL    ((uint8)0x1A)
 
 /* data type bitwidths */
 #define DATATYPE_8BIT  ((uint8)1)
@@ -81,6 +81,7 @@ typedef tSERVICEFunction tSERVICE_Table[MAX_SERVICE_ID+1];
 #define ERRORSizeTooLarge        ((uint8)0x15)
 #define ERRORServiceNotAvail     ((uint8)0x21)
 #define SvErrorInvalidDspState   ((uint8)0x22)
+#define ERRORScopeBusy           ((uint8)0x24) /* scope streaming extension */
 #define ERRORFlashWrite          ((uint8)0x30)
 #define ERRORFlashWriteProtect   ((uint8)0x31)
 #define SvErrorInvalidParamId    ((uint8)0x40)

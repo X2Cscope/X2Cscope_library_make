@@ -1,6 +1,8 @@
 # Online Scope Mode (OSM) – How It Works and Why It Is Broken
 
-Background notes for issue #13 and `doc/scope_streaming.md`. OSM is the existing, non-functional live mode of the scope. Scope streaming is meant to replace it.
+> **Removed.** The online scope mode was removed from the library (scope states 4-6 and `LNet_OnlineScope`). This page is kept as background for scope streaming. Line references below point to the code before the removal.
+
+Background notes for issue #13 and `doc/scope_streaming.md`. OSM was the non-functional live mode of the scope. Scope streaming replaces it.
 
 ## Idea
 
