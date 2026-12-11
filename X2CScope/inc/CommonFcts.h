@@ -183,6 +183,11 @@ struct tProtocol {
 	tInterface* hwInterface;
 };
 
+/** Result of a block save function (pFSave) while a stream uses the scope channels; Save Parameter
+    answers it with ERRORScopeBusy (scope streaming, doc/scope_streaming.md §5). Other results != 0
+    are format errors. */
+#define SCOPE_SAVE_STREAM_BUSY ((uint8)2)
+
 /** Scope states */
 typedef enum {
 	/* 3-6 are reserved (4-6 were the removed online scope mode) */

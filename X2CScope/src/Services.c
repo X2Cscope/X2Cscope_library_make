@@ -452,10 +452,11 @@ static void saveParameter(tProtocol* protocol)
 		return;
 	}
 
-	/* if default save function fails -> send error */
-	if ((TableStruct->TFncTable)[i].pFSave(blockAddr, protocol->ucFRAMEData+3, protocol->ucFRAMESize-3))
+	/* if default save function fails -> send error (the scope while a stream uses it: scope busy) */
+	error = (TableStruct->TFncTable)[i].pFSave(blockAddr, protocol->ucFRAMEData+3, protocol->ucFRAMESize-3);
+	if (error != 0)
 	{
-		sendError(protocol, ERRORFormat);
+		sendError(protocol, (error == SCOPE_SAVE_STREAM_BUSY) ? ERRORScopeBusy : ERRORFormat);
 		return;
 	}
 

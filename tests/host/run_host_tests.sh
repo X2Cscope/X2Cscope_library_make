@@ -40,6 +40,8 @@ CFLAGS="$CFLAGS -Wno-error -w -Wno-error=incompatible-pointer-types"
 run_test reset_service_default "tests/host/test_reset_service.c $LIBRARY"
 run_test reset_service_app "tests/host/test_reset_service.c $LIBRARY" "-DAPP_RESET"
 run_test scope_states "tests/host/test_scope_states.c $LIBRARY"
+run_test scope_stream "tests/host/test_scope_stream.c $LIBRARY"
+run_test scope_stream_disabled "tests/host/test_scope_stream.c $LIBRARY" "-DNO_STREAMING"
 
 # Library as a static archive, linked like an application with interface/X2Cscope.c: the weak defaults
 # of the optional hooks must be found in the archive.
@@ -50,4 +52,12 @@ done
 ar rcs "$out/libx2cscope_host.a" "$out"/lib_*.o
 run_test optional_hooks_default "tests/host/test_optional_hooks.c interface/X2Cscope.c $out/libx2cscope_host.a"
 run_test optional_hooks_app "tests/host/test_optional_hooks.c interface/X2Cscope.c $out/libx2cscope_host.a" "-DAPP_HOOKS"
+# Build option X2CSCOPE_STREAMING of X2Cscope.c: off, the streaming code must not be linked
+run_test streaming_option_off "tests/host/test_streaming_option.c interface/X2Cscope.c $out/libx2cscope_host.a"
+run_test streaming_option_on "tests/host/test_streaming_option.c interface/X2Cscope.c $out/libx2cscope_host.a" "-DX2CSCOPE_STREAMING=1"
+if nm "$out/streaming_option_off_plain" | grep -q X2Cscope_EnableStreaming; then
+    echo "FAIL  X2CSCOPE_STREAMING 0 links the streaming code"; exit 1
+fi
+nm "$out/streaming_option_on_plain" | grep -q X2Cscope_EnableStreaming
+echo "== streaming_option: streaming code linked only with X2CSCOPE_STREAMING 1"
 CFLAGS=$CFLAGS_LIB_BACKUP

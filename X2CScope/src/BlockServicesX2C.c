@@ -320,11 +320,12 @@ void putBlockData(tProtocol* protocol)
         /* if correct block id was not found -> return wrong block id error */
         sendError(protocol, ERRORBlkID);
     } else {
-        if (TableStruct->TFncTable[i].pFSave(addr, protocol->ucFRAMEData + addrOffset,  \
-                protocol->ucFRAMESize - addrOffset))
+        uint8 result = TableStruct->TFncTable[i].pFSave(addr, protocol->ucFRAMEData + addrOffset,  \
+                protocol->ucFRAMESize - addrOffset);
+        if (result)
         {
-            /* wrong data format */
-            sendError(protocol, ERRORFormat);
+            /* wrong data format, or the scope is used by a stream (scope streaming) */
+            sendError(protocol, (result == SCOPE_SAVE_STREAM_BUSY) ? ERRORScopeBusy : ERRORFormat);
         }
         else
         {

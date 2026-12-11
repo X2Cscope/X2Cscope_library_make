@@ -69,6 +69,14 @@ Copyright (c) [2012-2020] Microchip Technology Inc.
 #define X2CSCOPE_APP_VERSION 0x0001
 #endif
 
+/* Scope streaming (Roll mode of pyX2Cscope): 1 = on, 0 = off.
+ * Off by default: the streaming code (about 3 kB of program memory) is then not linked.
+ * Change the default here or override it on the compiler command line,
+ * e.g. -DX2CSCOPE_STREAMING=1 */
+#ifndef X2CSCOPE_STREAMING
+#define X2CSCOPE_STREAMING 0
+#endif
+
 /* Scope data buffer, X2CSCOPE_BUFFER_SIZE bytes. */
 int8_t X2CscopeArray[X2CSCOPE_BUFFER_SIZE];
 
@@ -96,5 +104,8 @@ void X2Cscope_Init(void)
         compilationDate                 /* build timestamp        (required) */
     );
     X2Cscope_InitialiseEx(&config);
+#if X2CSCOPE_STREAMING
+    X2Cscope_EnableStreaming();     /* links the streaming code, enables the Stream Control service */
+#endif
     X2CscopeComm_PostInit();
 }
