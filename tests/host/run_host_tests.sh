@@ -55,6 +55,16 @@ run_test optional_hooks_app "tests/host/test_optional_hooks.c interface/X2Cscope
 # Build option X2CSCOPE_STREAMING of X2Cscope.c: off, the streaming code must not be linked
 run_test streaming_option_off "tests/host/test_streaming_option.c interface/X2Cscope.c $out/libx2cscope_host.a"
 run_test streaming_option_on "tests/host/test_streaming_option.c interface/X2Cscope.c $out/libx2cscope_host.a" "-DX2CSCOPE_STREAMING=1"
+# X2Cscope.c with streaming on must compile without warnings against the header of every example
+# (users copy an example's X2CscopeComm.h next to X2Cscope.c; a quoted #include takes the header of the
+# source folder first, so both are copied into one folder like in a project)
+for example in uart can tcpip; do
+    project="$out/project_$example"
+    mkdir -p "$project"
+    cp interface/X2Cscope.c interface/X2Cscope.h "interface/examples/$example/X2CscopeComm.h" "$project/"
+    gcc $CFLAGS $DEFINES -DX2CSCOPE_STREAMING=1 -IX2CScope/inc -c "$project/X2Cscope.c" -o "$project/X2Cscope.o"
+    echo "== X2Cscope.c with the $example example header: compiles (streaming on)"
+done
 if nm "$out/streaming_option_off_plain" | grep -q X2Cscope_EnableStreaming; then
     echo "FAIL  X2CSCOPE_STREAMING 0 links the streaming code"; exit 1
 fi
