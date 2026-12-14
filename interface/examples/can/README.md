@@ -127,49 +127,20 @@ void TMR1_TimeoutCallback(void) {
 
 ## Connecting with pyX2Cscope
 
-[pyX2Cscope](https://github.com/X2Cscope/pyx2cscope) v0.7.0 and later supports CAN.
-Install it with pip (Python 3.10–3.14):
+[pyX2Cscope](https://github.com/X2Cscope/pyx2cscope) supports CAN (with a USB-CAN adapter supported by
+python-can, e.g. PCAN-USB). Install the app with pip (`pip install "pyx2cscope[app]"`) or use the Windows
+executable of a release, then start it with `pyx2cscope`:
 
-```
-pip install pyx2cscope
-```
+1. In the **Connect** view select **CAN** as the interface and your USB-CAN adapter.
+2. Set the bit rate to match your CAN peripheral configuration.
+3. Set the **TX ID** to `0x110` (frames sent from PC to device) and the **RX ID** to `0x100`
+   (frames sent from device to PC).
+4. Choose your firmware `.elf` file and click **Connect**.
 
-### Qt GUI
-
-```
-pyx2cscope
-```
-
-1. Select **CAN** as the interface.
-2. Select your USB-CAN adapter from the list.
-3. Set the bit rate to match your CAN peripheral configuration.
-4. Set the **TX ID** to `0x110` (frames sent from PC to device).
-5. Set the **RX ID** to `0x100` (frames sent from device to PC).
-6. Browse to your firmware `.elf` file.
-7. Click **Connect**.
-
-### Web GUI (browser-based)
-
-```
-pyx2cscope -w
-```
-
-Then open the displayed URL in a browser and follow the same steps as above.
-
-### Scripting / automation
-
-```python
-from pyx2cscope.x2cscope import X2CScope
-from pyx2cscope.interface import InterfaceType
-
-x2c = X2CScope(
-    elf_file="path/to/firmware.elf",
-    interface=InterfaceType.CAN,
-    # adapter and bit-rate options depend on your USB-CAN adapter
-)
-my_var = x2c.get_variable("my_variable_name")
-print(my_var.get_value())
-```
+**Scope streaming (Roll):** build the firmware with `X2CSCOPE_STREAMING 1` in `X2Cscope.c`; pyX2Cscope 1.0
+then enables **Roll** in the Scope view. At 500 kbit/s CAN carries a few thousand samples per second:
+the automatic sample factor of Roll raises the stream sample factor until no samples are lost. Fewer and
+smaller channels give a higher sample rate.
 
 For the latest release and standalone binaries visit:
 https://github.com/X2Cscope/pyx2cscope/releases

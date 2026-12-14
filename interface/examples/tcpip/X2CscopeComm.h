@@ -68,6 +68,12 @@ bool    X2CscopeComm_IsSendReady(void);
 /* Library function implemented in the X2Cscope .a */
 void X2Cscope_InitialiseEx(const X2Cscope_Config_t* config);
 
+/* Scope streaming, implemented in the X2Cscope .a (see interface/X2CscopeComm.h):
+ * X2Cscope_EnableStreaming() is called by X2Cscope_Init() when X2CSCOPE_STREAMING is 1 (X2Cscope.c);
+ * X2Cscope_HostDisconnected() is optional, for transports with a connection (TCP/IP). */
+void X2Cscope_EnableStreaming(void);
+void X2Cscope_HostDisconnected(void);
+
 /* Optional hooks: the X2Cscope library contains a default for each, see interface/X2CscopeComm.h.
  * This example implements X2CscopeComm_Flush() and X2CscopeComm_PostInit() in X2CscopeComm.c. */
 void    X2CscopeComm_Flush(void);
